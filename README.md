@@ -124,28 +124,26 @@ Original → sglang-omni → Mini. Startup time runs from process start until th
 | V5turbo | 14.0 → 77.5 → 22.2 | 9,383 → 10,971 → 10,991 |
 | V5dev | 13.2 → 84.8 → 15.6 | 9,387 → 11,181 → 11,205 |
 
-### Apple Silicon Mac
+### Apple Silicon (M4 MacBook Air)
 
-From sgl-project/sglang-omni#5343, whose C++ runtime this repo vendors: one M4 MacBook Air (10-core GPU, 32 GB), measured in process without HTTP.
+250-token prompt, 100 decoding steps.
 
-Text-to-semantic decoding, 100 steps of one sentence after a 250-token prompt, against the original's MLX decoder (the [`Accel` branch at `67b89e3`](https://github.com/XXXXRT666/GPT-SoVITS/tree/67b89e31fb8be7392cd930287348888bc9bd8092)).
-
-| Decoder | Time per step | Tokens per second |
+| Decoder | Time per step | TPS |
 |:---|---:|---:|
-| Original, float16 | 4.86 ms | 206 |
-| Original, 8-bit | 3.93 ms | 254 |
-| Original, MXFP4 | 3.59 ms | 279 |
-| Mini, float16 | 2.81 ms | 356 |
-| Mini, 6-bit (default) | **1.79 ms** | **559** |
+| Original (float16) | 4.86 ms | 206 |
+| Original (8-bit) | 3.93 ms | 254 |
+| Original (MXFP4) | 3.59 ms | 279 |
+| Mini (float16) | 2.81 ms | 356 |
+| Mini (6-bit, default) | **1.79 ms** | **559** |
 
-Whole requests, with the reference already encoded.
+End to end:
 
-| Model | One 4 s sentence | First audio of a stream | 1,000 characters | Long text, times real time | Peak memory |
+| Model | One sentence (4 s of audio) | Stream TTFB | 1,000 characters (176 s of audio) | 1,000-character RTF | Peak memory |
 |:---|---:|---:|---:|---:|---:|
-| V2 Pro | 0.26 s | 0.21 s | 6.1 s | 29× | 2.0 GiB |
-| V2 ProPlus | 0.31 s | 0.23 s | 8.7 s | 20× | 2.3 GiB |
-| V5turbo | 0.66 s | 0.50 s | 24.3 s | 7.2× | 2.4 GiB |
-| V5dev | 1.76 s | 1.47 s | 82.0 s | 2.1× | 2.4 GiB |
+| V2 Pro | 0.26 s | 0.21 s | 6.1 s | 0.035 | 2.0 GiB |
+| V2 ProPlus | 0.31 s | 0.23 s | 8.7 s | 0.049 | 2.3 GiB |
+| V5turbo | 0.66 s | 0.50 s | 24.3 s | 0.138 | 2.4 GiB |
+| V5dev | 1.76 s | 1.47 s | 82.0 s | 0.466 | 2.4 GiB |
 
 ## Notes
 
