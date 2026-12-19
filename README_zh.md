@@ -4,7 +4,7 @@
 
 一个轻量、快速的 [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) 推理服务，支持 Linux 和 Windows 上的 NVIDIA 显卡，以及 Apple Silicon Mac。NVIDIA 显卡上是纯 Python 实现；macOS 上是基于 [MLX](https://github.com/ml-explore/mlx) 的 C++ 程序，运行时不需要 Python。
 
-在一张 H100 上和原版 GPT-SoVITS 相比，128 并发时的吞吐是原版的 51–127 倍。单个请求合成一句话快 14–19 倍，合成 1,000 字或 10,000 字的长文快 11–76 倍。详见[性能测试](#性能测试)。
+在一张 H100 上和原版 GPT-SoVITS 相比，128 并发时的吞吐是原版的 **51–127 倍**。单个请求合成一句话快 **14–19 倍**，合成 1,000 字或 10,000 字的长文快 **11–76 倍**。合成一万字的中文长文（约 29 分钟音频）只要 **1.8–9.8 秒**，RTF 为 **0.001–0.006**。详见[性能测试](#性能测试)。
 
 本仓库移植自 [SGLang-Omni](https://github.com/sgl-project/sglang-omni) 对 GPT-SoVITS 的支持，去掉了对 SGLang 的依赖：PyTorch 模型和推理引擎来自 [#5263](https://github.com/sgl-project/sglang-omni/pull/5263)，NVIDIA 上的 overlap 和批处理来自 [#5409](https://github.com/sgl-project/sglang-omni/pull/5409)，MLX 运行时来自 [#5343](https://github.com/sgl-project/sglang-omni/pull/5343)。
 

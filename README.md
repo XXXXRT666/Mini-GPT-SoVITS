@@ -4,7 +4,7 @@ English | [简体中文](README_zh.md)
 
 A small, fast inference server for [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) on NVIDIA GPUs, for Linux and Windows, and on Apple Silicon Macs. On NVIDIA it is pure Python; on macOS the same server is a C++ program on [MLX](https://github.com/ml-explore/mlx), with no Python at run time.
 
-On one H100, against the original GPT-SoVITS, it serves 51–127× the throughput at 128 concurrent requests. A single request is 14–19× faster for one sentence and 11–76× faster for a 1,000- or 10,000-character document. See [Benchmark](#benchmark).
+On one H100, against the original GPT-SoVITS, it serves **51–127×** the throughput at 128 concurrent requests. A single request is **14–19×** faster for one sentence and **11–76×** faster for a 1,000- or 10,000-character document. A 10,000-character Chinese document, about 29 minutes of audio, takes **1.8–9.8 s**, an RTF of **0.001–0.006**. See [Benchmark](#benchmark).
 
 It is ported from the GPT-SoVITS support in [SGLang-Omni](https://github.com/sgl-project/sglang-omni), without SGLang: the PyTorch model and engine from [#5263](https://github.com/sgl-project/sglang-omni/pull/5263), the NVIDIA overlap and batching from [#5409](https://github.com/sgl-project/sglang-omni/pull/5409), and the MLX runtime from [#5343](https://github.com/sgl-project/sglang-omni/pull/5343).
 
