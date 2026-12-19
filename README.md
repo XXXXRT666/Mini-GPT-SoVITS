@@ -60,5 +60,6 @@ On macOS the server runs one request at a time and queues two more (`--max-queue
 
 ## Notes
 
+- `--torch-compile` compiles the decoder's last LayerNorm and the top-p sampler with torch.compile. On an H100 it sped up top-p requests by 2-9% and default sampling by under 3%, and adds 4-6 s to startup, so it is off by default.
 - If Triton fails to compile on your machine, set `MINI_GPT_SOVITS_DISABLE_TRITON=1` to run the plain PyTorch paths. They are several times slower.
 - `pip install -e .[test]` and `pytest` run the CPU unit tests; on macOS only those of the launcher.

@@ -314,7 +314,7 @@ class TextToSemanticRunner:
         kv_pool: KVPool,
         *,
         cuda_graphs: bool,
-        compile_sampler: bool,
+        torch_compile: bool,
     ) -> None:
         self.model = model
         self.kv_pool = kv_pool
@@ -325,14 +325,18 @@ class TextToSemanticRunner:
         is_cuda = device.type == "cuda" and current_platform.is_cuda()
         cuda_graphs = cuda_graphs and is_cuda
         # note (XXXXRT666): Inductor emits Triton kernels on CUDA, so a Windows install without triton-windows runs eager.
-        compile_sampler = compile_sampler and is_cuda and current_platform.has_triton()
+        torch_compile = torch_compile and is_cuda and current_platform.has_triton()
         if cuda_graphs and current_platform.has_triton() and model.position_table.dtype == torch.float16:
-            # note (XXXXRT666): graph warmup compiles both post-norm sites with the same FP16 residual rounding as eager.
-            model.decode_norm = torch.compile(
-                residual_layer_norm,
-                dynamic=True,
-                fullgraph=True,
-                options={"emulate_precision_casts": True},
+            # note (XXXXRT666): the fused prefill and decode graphs need this norm. Compiled, graph warmup compiles both post-norm sites with the same FP16 residual rounding as eager.
+            model.decode_norm = (
+                torch.compile(
+                    residual_layer_norm,
+                    dynamic=True,
+                    fullgraph=True,
+                    options={"emulate_precision_casts": True},
+                )
+                if torch_compile
+                else residual_layer_norm
             )
         else:
             pass
@@ -382,18 +386,18 @@ class TextToSemanticRunner:
             self.draw_distribution = pool_row_semantic_probabilities
             self.sorted_draw_distribution = (
                 torch.compile(pool_row_sorted_semantic_probabilities, dynamic=True)
-                if compile_sampler
+                if torch_compile
                 else pool_row_sorted_semantic_probabilities
             )
-            self.capture_sampler_graphs(config.vocab_size, device, compile_sampler)
+            self.capture_sampler_graphs(config.vocab_size, device)
         else:
             # note (XXXXRT666): the eager distribution is about 25 small launches a step, which leaves the GPU waiting on the host
             self.draw_distribution = (
                 torch.compile(pool_row_semantic_probabilities, dynamic=True)
-                if compile_sampler
+                if torch_compile
                 else pool_row_semantic_probabilities
             )
-            if compile_sampler:
+            if torch_compile:
                 self.warm_sampler(config.vocab_size, device)
             else:
                 pass
@@ -402,7 +406,7 @@ class TextToSemanticRunner:
     def largest_graph_batch(self) -> int:
         return self.sampler_graph_batch_sizes[-1] if self.decode_graphs or self.general_decode_graphs else 0
 
-    def capture_sampler_graphs(self, vocab_size: int, device: torch.device, compile_sampler: bool) -> None:
+    def capture_sampler_graphs(self, vocab_size: int, device: torch.device) -> None:
         """Capture each draw over static logits and pool-row buffers, largest first, sharing one memory pool."""
         largest = self.sampler_graph_batch_sizes[-1]
         self.graph_logits = torch.zeros((largest, vocab_size), dtype=torch.float32, device=device)
@@ -416,7 +420,7 @@ class TextToSemanticRunner:
         memory_pool = torch.cuda.graph_pool_handle()
         capture_stream = torch.cuda.Stream(device=device)
         draws = [(self.sampler_graphs, self.draw_graph_rows)]
-        if compile_sampler and vocab_size == SEMANTIC_VOCAB_SIZE:
+        if current_platform.has_triton() and vocab_size == SEMANTIC_VOCAB_SIZE:
             draws.append((self.top_k_graphs, self.draw_top_k_rows))
             if self.prefill_graphs:
                 draws.append((self.decode_graphs, self.decode_top_k_rows))
