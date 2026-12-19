@@ -6,3 +6,4 @@ dist/
 .venv/
 *.wav
 *.pcm
+native/out/
