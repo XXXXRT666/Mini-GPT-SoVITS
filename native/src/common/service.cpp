@@ -163,7 +163,7 @@ Arguments ParseArguments(int argc, char **argv,
   }
   arguments.has_chosen_model_name = !arguments.model_name.empty();
   if (arguments.model_name.empty()) {
-    arguments.model_name = "voxt-" + kind.model_kind + "-" + RandomHex(12);
+    arguments.model_name = "mini-" + kind.model_kind + "-" + RandomHex(12);
   } else {
   }
   return arguments;

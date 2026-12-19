@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cmath>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <filesystem>
 #include <iostream>
@@ -13,6 +14,7 @@
 #include <stdexcept>
 #include <system_error>
 #include <typeinfo>
+#include <utility>
 
 #include "civetweb.h"
 #include "common/audio.h"
@@ -29,6 +31,11 @@ constexpr int kRequestIdHexDigits = 32;
 constexpr int kDefaultMaxQueuedRequests = 2;
 constexpr double kDefaultRequestTimeoutSeconds = 600;
 constexpr int kMaxRequestTimeoutSeconds = 24 * 60 * 60;
+// Note (XXXXRT666): finished streams keep their outcome this long, as on the
+// PyTorch server.
+constexpr auto kOutcomeLifetime = std::chrono::seconds(600);
+constexpr size_t kMaxOutcomes = 4096;
+constexpr char kOutcomePrefix[] = "/v1/audio/speech/";
 // Audio one synthesis hands from the worker thread to its request's thread.
 struct AudioChannel {
   std::mutex mutex;
@@ -66,6 +73,63 @@ bool ReachedDeadline(std::exception_ptr error) {
   } catch (...) {
     return false;
   }
+}
+
+// What a failed generation tells its client: a request error's own message,
+// nothing of any other.
+std::string FailureMessage(std::exception_ptr error) {
+  try {
+    std::rethrow_exception(error);
+  } catch (const std::invalid_argument &failure) {
+    return failure.what();
+  } catch (...) {
+    return "Speech generation failed.";
+  }
+}
+
+Json DoneOutcome(const SpeechResult &result) {
+  const size_t input_tokens = result.prompt_token_count;
+  const size_t output_tokens =
+      static_cast<size_t>(result.completion_token_count);
+  return {
+      {"finish_reason", omni_common::FinishReasonName(result.finish_reason)},
+      {"usage",
+       {{"input_tokens", input_tokens},
+        {"output_tokens", output_tokens},
+        {"total_tokens", input_tokens + output_tokens}}}};
+}
+
+Json ErrorOutcome(const std::string &message) {
+  return {{"finish_reason", "error"}, {"error", {{"message", message}}}};
+}
+
+std::string SseEvent(const Json &event) {
+  return "data: " + event.dump() + "\n\n";
+}
+
+void PutLittleEndian(std::string &bytes, uint32_t value, int byte_count) {
+  for (int index = 0; index < byte_count; ++index) {
+    bytes.push_back(static_cast<char>((value >> (8 * index)) & 0xff));
+  }
+}
+
+// A 16-bit mono WAV header whose 0xFFFFFFFF sizes mark a stream of unknown
+// length.
+std::string StreamingWavHeader(int sample_rate) {
+  constexpr uint32_t kUnknownLength = 0xffffffff;
+  std::string header = "RIFF";
+  PutLittleEndian(header, kUnknownLength, 4);
+  header += "WAVEfmt ";
+  PutLittleEndian(header, 16, 4);
+  PutLittleEndian(header, 1, 2);
+  PutLittleEndian(header, 1, 2);
+  PutLittleEndian(header, static_cast<uint32_t>(sample_rate), 4);
+  PutLittleEndian(header, static_cast<uint32_t>(sample_rate) * 2, 4);
+  PutLittleEndian(header, 2, 2);
+  PutLittleEndian(header, 16, 2);
+  header += "data";
+  PutLittleEndian(header, kUnknownLength, 4);
+  return header;
 }
 
 void LogFailure(std::exception_ptr error) {
@@ -272,12 +336,13 @@ SpeechJob ParseCommonFields(const Json &body) {
   } else {
   }
   job.stream = stream.get<bool>();
-  if (PresentFieldOr(body, "stream_format", Json("audio")) != "audio") {
-    throw std::invalid_argument("stream_format must be audio");
-  } else if (job.stream && job.response_format != "pcm") {
-    throw std::invalid_argument("stream=true requires response_format='pcm'");
+  const Json stream_format =
+      PresentFieldOr(body, "stream_format", Json("audio"));
+  if (stream_format != "audio" && stream_format != "sse") {
+    throw std::invalid_argument("stream_format must be audio or sse");
   } else {
   }
+  job.sse = job.stream && stream_format == "sse";
   return job;
 }
 
@@ -361,21 +426,55 @@ void SpeechServedModel::AddHandlers(mg_context *context,
                                     omni_server::TranscriptionWorker &worker) {
   worker_ = &worker;
   mg_set_request_handler(context, "/v1/audio/speech$", HandleSpeech, this);
+  mg_set_request_handler(context, "/v1/audio/speech/*$", HandleOutcome, this);
 }
 
 int SpeechServedModel::HandleSpeech(mg_connection *connection, void *data) {
-  auto *model = static_cast<SpeechServedModel *>(data);
-  return model->Speak(connection, [model](const Json &body) {
-    return model->ParseSpeech(body);
-  });
+  return static_cast<SpeechServedModel *>(data)->Speak(connection);
 }
 
-int SpeechServedModel::Speak(
-    mg_connection *connection,
-    const std::function<SpeechJob(const Json &)> &parse) {
+int SpeechServedModel::HandleOutcome(mg_connection *connection, void *data) {
+  auto *model = static_cast<SpeechServedModel *>(data);
+  const mg_request_info *request = mg_get_request_info(connection);
+  if (std::string(request->request_method) != "GET") {
+    return omni_server::WriteJson(connection, 405,
+                                  omni_server::ErrorBody("Method Not Allowed"));
+  } else {
+  }
+  const std::string speech_id =
+      std::string(request->local_uri).substr(sizeof(kOutcomePrefix) - 1);
+  Json outcome;
+  {
+    std::lock_guard<std::mutex> lock(model->outcomes_mutex_);
+    const auto found = model->outcomes_.find(speech_id);
+    if (found == model->outcomes_.end()) {
+      return omni_server::WriteJson(
+          connection, 404, omni_server::ErrorBody("unknown speech id"));
+    } else {
+      outcome = found->second;
+    }
+  }
+  return omni_server::WriteJson(connection, 200, outcome);
+}
+
+void SpeechServedModel::RememberOutcome(const std::string &speech_id,
+                                        Json outcome) {
+  const auto now = std::chrono::steady_clock::now();
+  std::lock_guard<std::mutex> lock(outcomes_mutex_);
+  outcomes_[speech_id] = std::move(outcome);
+  outcome_order_.emplace_back(now, speech_id);
+  while (!outcome_order_.empty() &&
+         (outcome_order_.size() > kMaxOutcomes ||
+          outcome_order_.front().first < now - kOutcomeLifetime)) {
+    outcomes_.erase(outcome_order_.front().second);
+    outcome_order_.pop_front();
+  }
+}
+
+int SpeechServedModel::Speak(mg_connection *connection) {
   if (!omni_server::IsPost(connection)) {
     return omni_server::WriteJson(connection, 405,
-                                  {{"detail", "Method Not Allowed"}});
+                                  omni_server::ErrorBody("Method Not Allowed"));
   } else {
   }
   const std::optional<std::string> raw_body =
@@ -395,7 +494,7 @@ int SpeechServedModel::Speak(
   }
   SpeechJob job;
   try {
-    job = parse(body);
+    job = ParseSpeech(body);
   } catch (const std::invalid_argument &error) {
     return omni_server::BadRequest(connection, error.what());
   } catch (const Json::exception &) {
@@ -408,8 +507,9 @@ int SpeechServedModel::Speak(
   // speech API ignores model, so only a chosen name is enforced.
   if (has_chosen_model_name() && job.model.has_value() &&
       *job.model != model_name()) {
-    return omni_server::WriteJson(connection, 404,
-                                  {{"detail", "Unknown model: " + *job.model}});
+    return omni_server::WriteJson(
+        connection, 404,
+        omni_server::ErrorBody("Unknown model: " + *job.model));
   } else {
   }
   bool admitted = false;
@@ -419,8 +519,8 @@ int SpeechServedModel::Speak(
     admitted_requests_ += admitted ? 1 : 0;
   }
   if (!admitted) {
-    return omni_server::WriteJson(connection, 503,
-                                  {{"detail", "The request queue is full."}});
+    return omni_server::WriteJson(
+        connection, 503, omni_server::ErrorBody("The request queue is full."));
   } else {
   }
 
@@ -440,7 +540,8 @@ int SpeechServedModel::Speak(
       release_slot();
       std::cerr << "speech generation timed out\n";
       return omni_server::WriteJson(
-          connection, 504, {{"detail", "Speech generation timed out."}});
+          connection, 504,
+          omni_server::ErrorBody("Speech generation timed out."));
     } else {
     }
   } else {
@@ -492,19 +593,31 @@ int SpeechServedModel::Speak(
   bool stream_started = false;
   bool timed_out = false;
   bool client_left = false;
+  bool write_failed = false;
+  // Note (Minyi Tang): a write fails once the peer is gone, which cancels the
+  // generation that feeds it.
+  const auto write = [&](const std::string &bytes) {
+    if (!write_failed &&
+        mg_write(connection, bytes.data(), bytes.size()) <= 0) {
+      write_failed = true;
+      cancel->store(true);
+    } else {
+    }
+  };
   const auto start_stream = [&]() {
+    const std::string content_type =
+        job.sse ? "text/event-stream" : "audio/" + job.response_format;
     mg_printf(connection,
-              "HTTP/1.1 200 OK\r\nContent-Type: audio/pcm\r\n"
-              "X-Request-Id: %s\r\nX-SGLang-Omni-Speech-Id: %s\r\n"
+              "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nX-Speech-Id: %s\r\n"
               "X-Sample-Rate: %d\r\nX-Channels: 1\r\nX-Bit-Depth: 16\r\n"
               "Cache-Control: no-cache\r\nConnection: close\r\n\r\n",
-              request_id.c_str(), request_id.c_str(), SampleRate());
+              content_type.c_str(), request_id.c_str(), SampleRate());
     stream_started = true;
+    if (!job.sse && job.response_format == "wav") {
+      write(StreamingWavHeader(SampleRate()));
+    } else {
+    }
   };
-  if (job.stream && job.starts_stream_at_admission) {
-    start_stream();
-  } else {
-  }
   std::unique_lock<std::mutex> lock(channel->mutex);
   while (true) {
     const bool has_audio_or_end = channel->ready.wait_until(
@@ -539,12 +652,9 @@ int SpeechServedModel::Speak(
       } else {
       }
       const std::string pcm = omni_common::Pcm16Bytes(chunk);
-      // Note (Minyi Tang): a write fails once the peer is gone, which
-      // cancels the generation that feeds it.
-      if (mg_write(connection, pcm.data(), pcm.size()) <= 0) {
-        cancel->store(true);
-      } else {
-      }
+      write(job.sse ? SseEvent({{"type", "speech.audio.delta"},
+                                {"audio", omni_server::EncodeBase64(pcm)}})
+                    : pcm);
     } else {
       samples.insert(samples.end(), chunk.begin(), chunk.end());
     }
@@ -574,23 +684,44 @@ int SpeechServedModel::Speak(
     LogFailure(channel->error);
   } else {
   }
+  // Note (XXXXRT666): a stream that ends without audio still answers, with
+  // its outcome alone.
+  if (job.stream && !stream_started && !timed_out && !channel->error) {
+    start_stream();
+  } else {
+  }
   if (stream_started) {
+    if (write_failed) {
+      return 200;
+    } else {
+    }
+    const Json outcome =
+        timed_out        ? ErrorOutcome("Speech generation timed out.")
+        : channel->error ? ErrorOutcome(FailureMessage(channel->error))
+                         : DoneOutcome(channel->result);
+    RememberOutcome(request_id, outcome);
+    if (job.sse && outcome.contains("error")) {
+      write(SseEvent({{"type", "error"}, {"error", outcome.at("error")}}));
+    } else if (job.sse) {
+      Json done = outcome;
+      done["type"] = "speech.audio.done";
+      write(SseEvent(done));
+    } else {
+    }
     return 200;
   } else if (timed_out) {
-    return omni_server::WriteJson(connection, 504,
-                                  {{"detail", "Speech generation timed out."}});
+    return omni_server::WriteJson(
+        connection, 504,
+        omni_server::ErrorBody("Speech generation timed out."));
   } else if (channel->error) {
     try {
       std::rethrow_exception(channel->error);
     } catch (const std::invalid_argument &error) {
       return omni_server::BadRequest(connection, error.what());
     } catch (...) {
-      return omni_server::WriteJson(connection, 500,
-                                    {{"detail", "Speech generation failed."}});
+      return omni_server::WriteJson(
+          connection, 500, omni_server::ErrorBody("Speech generation failed."));
     }
-  } else if (job.stream) {
-    return omni_server::WriteJson(connection, 500,
-                                  {{"detail", "Speech generation failed."}});
   } else {
   }
 
@@ -598,38 +729,19 @@ int SpeechServedModel::Speak(
   const std::string audio = job.response_format == "wav"
                                 ? omni_common::WavBytes(pcm, SampleRate())
                                 : pcm;
-  const size_t prompt_tokens = channel->result.prompt_token_count;
-  const int completion_tokens = channel->result.completion_token_count;
-  if (job.is_generate_response) {
-    return omni_server::WriteJson(
-        connection, 200,
-        {{"text", ""},
-         {"audio",
-          {{"data", omni_server::EncodeBase64(audio)},
-           {"format", job.response_format},
-           {"sample_rate", SampleRate()}}},
-         {"meta_info",
-          {{"finish_reason",
-            {{"type",
-              omni_common::FinishReasonName(channel->result.finish_reason)}}},
-           {"prompt_tokens", prompt_tokens},
-           {"completion_tokens", completion_tokens}}}});
-  } else {
-  }
+  const size_t input_tokens = channel->result.prompt_token_count;
+  const int output_tokens = channel->result.completion_token_count;
   mg_printf(
       connection,
       "HTTP/1.1 200 OK\r\nContent-Type: audio/%s\r\nContent-Length: %zu\r\n"
-      "Content-Disposition: attachment; filename=\"speech.%s\"\r\n"
-      "X-Request-Id: %s\r\nX-Finish-Reason: %s\r\n"
-      "X-Prompt-Tokens: %zu\r\nX-Completion-Tokens: %d\r\n"
-      "X-SGLang-Omni-Input-Tokens: %zu\r\n"
-      "X-SGLang-Omni-Output-Tokens: %d\r\n"
-      "X-SGLang-Omni-Total-Tokens: %zu\r\nConnection: close\r\n\r\n",
-      job.response_format.c_str(), audio.size(), job.response_format.c_str(),
-      request_id.c_str(),
+      "X-Speech-Id: %s\r\nX-Sample-Rate: %d\r\nX-Finish-Reason: %s\r\n"
+      "X-Input-Tokens: %zu\r\nX-Output-Tokens: %d\r\n"
+      "X-Total-Tokens: %zu\r\nConnection: close\r\n\r\n",
+      job.response_format.c_str(), audio.size(), request_id.c_str(),
+      SampleRate(),
       omni_common::FinishReasonName(channel->result.finish_reason),
-      prompt_tokens, completion_tokens, prompt_tokens, completion_tokens,
-      prompt_tokens + completion_tokens);
+      input_tokens, output_tokens,
+      input_tokens + static_cast<size_t>(output_tokens));
   mg_write(connection, audio.data(), audio.size());
   return 200;
 }

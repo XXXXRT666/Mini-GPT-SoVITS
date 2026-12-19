@@ -1,21 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
-// The speech API the native TTS servers share: POST /v1/audio/speech answered
-// with a WAV or PCM file, or 16-bit PCM streamed as it is decoded. One request
+// The speech API of the PyTorch server: POST /v1/audio/speech answered with a
+// WAV or PCM file, or streamed as it is decoded: 16-bit PCM, behind a WAV
+// header of unknown length for wav, or server-sent events. A stream's outcome
+// stays at GET /v1/audio/speech/<X-Speech-Id> for ten minutes. One request
 // runs at a time and a few more may wait; the rest get 503. A request not done
 // by its deadline is cancelled, with 504 or an early end to its stream, and so
 // is a request whose client disconnects. A body over the model's limit gets
-// 413. A model may serve /generate the same way, answered with JSON around a
-// base64 file.
+// 413. Errors answer {"error": {"message": ...}}.
 #pragma once
 
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "common/asr_service.h"
@@ -48,12 +51,8 @@ struct SpeechJob {
   std::optional<std::string> model;
   std::string response_format;
   bool stream = false;
-  // Answers with the /generate JSON body, its audio a base64 file in
-  // response_format, instead of the file itself.
-  bool is_generate_response = false;
-  // Starts a stream's response when the request is admitted rather than at
-  // its first audio; for a synthesis that raises no request errors of its own.
-  bool starts_stream_at_admission = false;
+  // Streams server-sent events rather than audio bytes.
+  bool sse = false;
   // Runs on the request's thread once it holds a slot, before synthesis, so
   // costly parsing is bounded by the queue; may throw std::invalid_argument
   // for a request error, answered with 400. Its time counts against the
@@ -100,8 +99,8 @@ struct RequestReference {
 RequestReference ParseReference(const Json &body, const std::string &model,
                                 size_t max_text_characters);
 
-// The response_format, stream and stream_format fields, as the CUDA
-// server's CreateSpeechRequest reads them; throws std::invalid_argument.
+// The response_format (wav by default), stream and stream_format (audio or
+// sse) fields; throws std::invalid_argument.
 SpeechJob ParseCommonFields(const Json &body);
 
 // A collection field of CUDA's CreateSpeechRequest and the JSON type it takes.
@@ -146,14 +145,12 @@ protected:
   // to answer with 400.
   virtual SpeechJob ParseSpeech(const Json &body) = 0;
   virtual int SampleRate() const = 0;
-  // Answers a request to a route the model's AddHandlers adds, with the
-  // admission, deadline and errors of /v1/audio/speech; parse reads its body
-  // in place of ParseSpeech.
-  int Speak(mg_connection *connection,
-            const std::function<SpeechJob(const Json &)> &parse);
 
 private:
   static int HandleSpeech(mg_connection *connection, void *data);
+  static int HandleOutcome(mg_connection *connection, void *data);
+  int Speak(mg_connection *connection);
+  void RememberOutcome(const std::string &speech_id, Json outcome);
 
   const size_t max_request_body_bytes_;
   const int max_queued_requests_;
@@ -162,6 +159,11 @@ private:
   // Requests the worker holds: running, queued, or finishing.
   int admitted_requests_ = 0;
   omni_server::TranscriptionWorker *worker_ = nullptr;
+  std::mutex outcomes_mutex_;
+  std::map<std::string, Json> outcomes_;
+  // Outcomes oldest first, with when each was stored.
+  std::deque<std::pair<std::chrono::steady_clock::time_point, std::string>>
+      outcome_order_;
 };
 
 // Adds --max-queued-requests and --request-timeout-s to kind; load then

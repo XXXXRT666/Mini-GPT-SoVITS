@@ -110,21 +110,6 @@ Json ParseStages(const Json &body, SoVITSVersion version) {
   return stages;
 }
 
-// The response's fields. As on CUDA, a stream is PCM unless the request names
-// a format.
-speech_service::SpeechJob ParseResponse(const Json &body) {
-  if (body.contains("response_format") ||
-      PresentFieldOr(body, "stream", Json(false)) != true) {
-    return speech_service::ParseCommonFields(body);
-  } else {
-    return speech_service::ParseCommonFields(
-        {{"response_format", "pcm"},
-         {"stream", true},
-         {"stream_format",
-          PresentFieldOr(body, "stream_format", Json("audio"))}});
-  }
-}
-
 } // namespace
 
 ParsedSpeechRequest ParseSpeechRequest(const Json &body, SoVITSVersion version,
@@ -135,7 +120,7 @@ ParsedSpeechRequest ParseSpeechRequest(const Json &body, SoVITSVersion version,
       "temperature, repetition_penalty, seed, max_new_tokens and "
       "stage_params");
   ParsedSpeechRequest request;
-  request.job = ParseResponse(body);
+  request.job = speech_service::ParseCommonFields(body);
   request.job.model = speech_service::ParseModel(body);
   SynthesisRequest &synthesis = request.synthesis;
   synthesis.stream = request.job.stream;

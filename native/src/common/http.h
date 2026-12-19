@@ -19,7 +19,10 @@ void WriteResponse(mg_connection *connection, int status,
                    const std::string &reason, const std::string &content_type,
                    const std::string &body);
 int WriteJson(mg_connection *connection, int status, const Json &body);
-int BadRequest(mg_connection *connection, const std::string &detail);
+// The JSON body of an error answer, as the PyTorch server writes it:
+// {"error": {"message": message}}.
+Json ErrorBody(const std::string &message);
+int BadRequest(mg_connection *connection, const std::string &message);
 // Writes one WebSocket text frame under the connection's lock; false once
 // the socket is gone.
 bool SendWebSocketText(mg_connection *connection, const std::string &text);

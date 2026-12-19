@@ -1,28 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
-// Native GPT-SoVITS server (v2Pro, v2ProPlus, v5dev and v5turbo): POST
-// /v1/audio/speech with the CUDA server's request fields, answering a WAV or
-// PCM file, or 16-bit PCM streamed sentence by sentence, and Voxt's supervisor
-// protocol.
+// GPT-SoVITS server on MLX (v2Pro, v2ProPlus, v5dev and v5turbo) with the
+// PyTorch server's POST /v1/audio/speech: a WAV or PCM file, or audio streamed
+// sentence by sentence.
 //
 //   gpt_sovits_server --model-path DIR [--model-name NAME] [--host H]
 //       [--port P] [--max-queued-requests N] [--request-timeout-s S]
 //       [--allowed-local-media-path DIR] [--text-data DIR]
 //       [--max-semantic-batch N] [--max-decode-batch N]
 //       [--semantic-bits 6|16] [--full-precision]
-//   gpt_sovits_server --supervised --model-kind gpt_sovits
-//       --model-directory DIR [the flags above]
 //
 // Request fields: input (at most 10000 characters), model (the served name,
 // when given), voice (or speaker; only "default"), language (Chinese, the
 // default, or Auto, reading Latin letters as English, or English),
-// response_format (wav or pcm), stream (pcm only, and its default), speed (0.25
-// to 4), top_k, top_p, temperature, repetition_penalty, seed, max_new_tokens
-// (semantic tokens, 25 a second, at most 90000) and stage_params:
-// preprocessing.split_sentences, and vocoder.noise_scale for v2Pro and
-// v2ProPlus or vocoder.sample_steps and vocoder.cfg_rate for V5. Every request
-// clones the voice of ref_audio, whose transcript is ref_text, or of one
-// references item (audio_path, ref_audio, audio or data, and text): 3 to 10 s
-// of WAV as a data URL or base64, or a path or file URL inside
+// response_format (wav, the default, or pcm), stream, stream_format (audio or
+// sse), speed (0.25 to 4), top_k, top_p, temperature, repetition_penalty, seed,
+// max_new_tokens (semantic tokens, 25 a second, at most 90000) and
+// stage_params: preprocessing.split_sentences, and vocoder.noise_scale for
+// v2Pro and v2ProPlus or vocoder.sample_steps and vocoder.cfg_rate for V5.
+// Every request clones the voice of ref_audio, whose transcript is ref_text,
+// or of one references item (audio_path, ref_audio, audio or data, and text):
+// 3 to 10 s of WAV as a data URL or base64, or a path or file URL inside
 // --allowed-local-media-path.
 //
 // A long input's sentences are generated and decoded in batches of at most

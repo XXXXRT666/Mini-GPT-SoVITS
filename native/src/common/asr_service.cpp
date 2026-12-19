@@ -102,7 +102,8 @@ bool WriteSse(mg_connection *connection, const std::string &payload) {
 int HandleTranscriptions(mg_connection *connection, void *data) {
   const auto *state = static_cast<ServerState *>(data);
   if (!omni_server::IsPost(connection)) {
-    return WriteJson(connection, 405, {{"detail", "Method Not Allowed"}});
+    return WriteJson(connection, 405,
+                     omni_server::ErrorBody("Method Not Allowed"));
   } else {
   }
   const char *content_type = mg_get_header(connection, "Content-Type");
@@ -149,7 +150,8 @@ int HandleTranscriptions(mg_connection *connection, void *data) {
       AddSegments(body, result);
       return WriteJson(connection, 200, body);
     } catch (...) {
-      return WriteJson(connection, 500, {{"detail", "Transcription failed."}});
+      return WriteJson(connection, 500,
+                       omni_server::ErrorBody("Transcription failed."));
     }
   } else {
   }

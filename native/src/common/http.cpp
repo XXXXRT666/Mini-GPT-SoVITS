@@ -50,8 +50,12 @@ int WriteJson(mg_connection *connection, int status, const Json &body) {
   return status;
 }
 
-int BadRequest(mg_connection *connection, const std::string &detail) {
-  return WriteJson(connection, 400, {{"detail", detail}});
+Json ErrorBody(const std::string &message) {
+  return {{"error", {{"message", message}}}};
+}
+
+int BadRequest(mg_connection *connection, const std::string &message) {
+  return WriteJson(connection, 400, ErrorBody(message));
 }
 
 std::string ReadBody(mg_connection *connection) {
@@ -69,8 +73,8 @@ std::optional<std::string> ReadBody(mg_connection *connection,
                                     size_t max_bytes) {
   const auto too_large = [&]() -> std::optional<std::string> {
     WriteJson(connection, 413,
-              {{"detail", "request body must be at most " +
-                              std::to_string(max_bytes) + " bytes"}});
+              ErrorBody("request body must be at most " +
+                        std::to_string(max_bytes) + " bytes"));
     return std::nullopt;
   };
   // Note (Minyi Tang): civetweb reports -1 for a body without a length, such
