@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Build the Windows package: a folder that runs once unzipped, then its zip.
 
-The folder holds python-build-standalone with Mini-GPT-SoVITS and every dependency installed, the shared FFmpeg libraries from FFmpeg-Builds, the components all released models share in a ModelScope cache (the SoVITS models are downloaded on first use), and run.bat.
+The folder holds python-build-standalone with Mini-GPT-SoVITS and every dependency installed, the shared FFmpeg libraries from FFmpeg-Builds, the components all released models share, downloaded from Hugging Face into a ModelScope cache (the SoVITS models are downloaded on first use), and run.bat.
 
 Run on Windows from the repository, with uv on PATH:
 
