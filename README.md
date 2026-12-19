@@ -107,7 +107,7 @@ Audio seconds per second, original → sglang-omni → Mini; the last column is 
 | V2 Pro | 4.9 → 75.6 → 79.6× | 5.4 → 300.8 → 331.0× | 6.1 → 563.3 → 619.2× | 6.1 → 732.5 → 772.9× | 107.2 s → 983 ms → 905 ms | 16× / **127×** |
 | V2 ProPlus | 4.5 → 73.6 → 80.7× | 5.0 → 284.7 → 330.6× | 5.9 → 496.6 → 581.1× | 5.9 → 629.6 → 686.1× | 110.5 s → 1,134 ms → 1,010 ms | 18× / **116×** |
 | V5turbo | 4.5 → 66.3 → 65.8× | 5.1 → 217.4 → 208.5× | 5.6 → 340.4 → 334.7× | 5.7 → 378.1 → 357.9× | 113.7 s → 1,847 ms → 1,963 ms | 14× / **62×** |
-| V5dev | pending → 46.9 → 50.4× | pending → 98.5 → 106.5× | pending → 130.6 → 138.2× | pending → 132.5 → 139.7× | pending → 5,016 ms → 4,695 ms | pending |
+| V5dev | 2.7 → 46.9 → 50.4× | 2.9 → 98.5 → 106.5× | 3.1 → 130.6 → 138.2× | 2.7 → 132.5 → 139.7× | 252.5 s → 5,016 ms → 4,695 ms | 19× / **51×** |
 
 ### Single-request streaming PCM16
 
@@ -118,7 +118,7 @@ Median over the launches, original → sglang-omni → Mini. TTFB is the time to
 | V2 Pro | 1,159 → 43.3 → 38.6 | 1,212 → 61.6 → 58.8 | 3.57 → 0.28 → 0.29 | 1,113 → 74.4 → 66.7 | 45.6 → 1.80 → 1.80 |
 | V2 ProPlus | 1,213 → 45.0 → 38.3 | 1,192 → 63.5 → 58.9 | 3.57 → 0.33 → 0.32 | 1,276 → 71.8 → 66.8 | 76.4 → 2.12 → 2.10 |
 | V5turbo | 1,154 → 48.2 → 47.1 | 3,830 → 69.0 → 68.0 | 10.5 → 0.51 → 0.52 | 3,845 → 73.4 → 76.1 | 107.3 → 3.84 → 3.89 |
-| V5dev | pending → 70.0 → 62.2 | pending → 92.5 → 85.0 | pending → 1.16 → 1.12 | pending → 100.4 → 93.1 | pending → 9.95 → 9.78 |
+| V5dev | 1,827 → 70.0 → 62.2 | 31,348 → 92.5 → 85.0 | 78.3 → 1.16 → 1.12 | 29,969 → 100.4 → 93.1 | 744.3 → 9.95 → 9.78 |
 
 ### Startup and memory
 
@@ -129,9 +129,9 @@ Original → sglang-omni → Mini. Startup runs from launch to a healthy server.
 | V2 Pro | 15.6 → 81.1 → 21.5 | 2,841 → 7,575 → 7,611 | 9,789 → 10,387 → 10,397 |
 | V2 ProPlus | 15.0 → 82.0 → 18.5 | 2,885 → 8,129 → 8,139 | 10,405 → 11,653 → 11,611 |
 | V5turbo | 14.0 → 77.5 → 22.2 | 3,329 → 7,983 → 8,053 | 9,383 → 10,971 → 10,991 |
-| V5dev | pending → 84.8 → 15.6 | pending → 8,173 → 8,221 | pending → 11,181 → 11,205 |
+| V5dev | 13.2 → 84.8 → 15.6 | 3,329 → 8,173 → 8,221 | 9,387 → 11,181 → 11,205 |
 
-The original's short TTFB was 0.23 s when the request followed another short one and about 1.2 s after a document; the table gives the median of three. Its 1k and 10k TTFB is the time to finish the first batch of 32 sentences. Its startup does no warm-up, and its first request took 5-6 s.
+The original's short TTFB dropped to 0.23-0.29 s (V5dev 1.0 s) when the request followed a short one with the same voice, and was about 1.2 s (V5dev 1.8-2.0 s) right after a document or a change of voice; the table gives the median of three. Its 1k and 10k TTFB is the time to finish the first batch of 32 sentences. Its startup does no warm-up, and its first request took 5-6 s.
 
 ### Quality
 
