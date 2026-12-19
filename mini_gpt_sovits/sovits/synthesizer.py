@@ -122,7 +122,7 @@ class SemanticQuantizer(nn.Module):
     @property
     def codebook(self) -> torch.Tensor:
         """Codewords [codebook size, 768]."""
-        return self.vq["layers"][0]["_codebook"].embed
+        return self.get_buffer("vq.layers.0._codebook.embed")
 
     def encode(self, features: torch.Tensor) -> torch.Tensor:
         """Projected features [batch, 768, frames] to ids [batch, 1, frames] of the nearest codeword."""

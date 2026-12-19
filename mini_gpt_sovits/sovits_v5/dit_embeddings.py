@@ -101,6 +101,7 @@ class TextEmbedding(nn.Module):
             sinusoidal_position_table(channels, TEXT_MAX_POSITIONS),
             persistent=False,
         )
+        self.sinusoidal_positions: torch.Tensor
         self.text_blocks = nn.ModuleList(
             [ConvNeXtV2Block(channels, channels * inner_multiplier) for _ in range(layer_count)]
         )

@@ -149,8 +149,10 @@ class GPTSoVITSTextToSemanticModel(nn.Module):
         position_table = torch.empty(config.max_position_embeddings, hidden_size)
         position_table.copy_(sine_position_table(config.max_position_embeddings, hidden_size))
         self.register_buffer("position_table", position_table, persistent=False)
+        self.position_table: torch.Tensor
         # note (XXXXRT666): one row per request-pool row; allocate_request_state sizes it to the pool
         self.register_buffer("request_phone_counts", torch.zeros(0, dtype=torch.int64), persistent=False)
+        self.request_phone_counts: torch.Tensor
         self.requires_grad_(False)
 
     def allocate_request_state(self, request_slot_count: int) -> None:
