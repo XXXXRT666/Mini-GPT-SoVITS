@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""GPT-SoVITS draws without nucleus filtering for the 1,025-token semantic vocabulary."""
+"""GPT-SoVITS draws for the 1,025-token semantic vocabulary: repetition penalty, top-p, temperature and top-k in one kernel per row."""
 
 from __future__ import annotations
 
