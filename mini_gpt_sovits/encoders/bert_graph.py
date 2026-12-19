@@ -13,18 +13,11 @@ from torch.nn.attention.varlen import varlen_attn
 from transformers import BertModel
 
 from mini_gpt_sovits.attention import CUDNN_ATTENTION_OFF
-from mini_gpt_sovits.platform import HAS_FA3_WHEEL, current_platform
+from mini_gpt_sovits.platform import current_platform
 
-if current_platform.has_triton():
-    import triton
-    import triton.language as tl
-else:
-    pass
-
-if HAS_FA3_WHEEL:
-    from sgl_fa3 import flash_attn_varlen_func
-else:
-    pass
+lazy import triton
+lazy from mini_gpt_sovits.encoders.bert_graph_triton import bert_add_layer_norm_kernel
+lazy from sgl_fa3 import flash_attn_varlen_func
 
 # note (XXXXRT666): 64 tokens covers typical split contexts including punctuation and special tokens.
 GRAPH_CONTEXT_TOKENS = 64
@@ -98,42 +91,6 @@ class FastChineseBertTokenizer:
         else:
             pass
         return token_rows, is_direct
-
-
-if current_platform.has_triton():
-
-    @triton.jit
-    def bert_add_layer_norm_kernel(
-        update_pointer: tl.tensor,
-        residual_pointer: tl.tensor,
-        weight_pointer: tl.tensor,
-        bias_pointer: tl.tensor,
-        output_pointer: tl.tensor,
-        HIDDEN_SIZE: tl.constexpr,
-        BLOCK_SIZE: tl.constexpr,
-        EPSILON: tl.constexpr,
-    ) -> None:
-        row_index = tl.program_id(0)
-        columns = tl.arange(0, BLOCK_SIZE)
-        valid = columns < HIDDEN_SIZE
-        offsets = row_index * HIDDEN_SIZE + columns
-        update = tl.load(update_pointer + offsets, mask=valid, other=0.0).to(tl.float32)
-        residual = tl.load(residual_pointer + offsets, mask=valid, other=0.0).to(
-            tl.float32
-        )
-        summed = update + residual
-        mean = tl.sum(summed, axis=0) / HIDDEN_SIZE
-        centered = tl.where(valid, summed - mean, 0.0)
-        inverse_std = tl.rsqrt(
-            tl.sum(centered * centered, axis=0) / HIDDEN_SIZE + EPSILON
-        )
-        weight = tl.load(weight_pointer + columns, mask=valid, other=0.0).to(tl.float32)
-        bias = tl.load(bias_pointer + columns, mask=valid, other=0.0).to(tl.float32)
-        normalized = (centered * inverse_std * weight + bias).to(tl.float16)
-        tl.store(output_pointer + offsets, normalized, mask=valid)
-
-else:
-    pass
 
 
 @dataclass(kw_only=True)

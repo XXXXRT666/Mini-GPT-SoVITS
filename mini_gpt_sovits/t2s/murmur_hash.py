@@ -7,6 +7,9 @@ import torch
 
 from mini_gpt_sovits.platform import current_platform
 
+lazy import triton
+lazy from mini_gpt_sovits.t2s.murmur_hash_triton import murmur_hash32_kernel
+
 UINT32_MASK = 0xFFFFFFFF
 
 
@@ -59,74 +62,14 @@ def multinomial_with_seed(
     return torch.argmax(noise, dim=1, keepdim=True)
 
 
-if current_platform.has_triton():
-    import triton
-    import triton.language as tl
-
-
-    @triton.jit
-    def rotl32(x, r: tl.constexpr) -> tl.uint32:
-        x = x.to(tl.uint64)
-        return ((x << r) | (x >> (32 - r))) & 0xFFFFFFFF
-
-
-    @triton.jit
-    def fmix32(h: tl.uint32) -> tl.uint32:
-        h ^= h >> 16
-        h = (h * 0x85EBCA6B) & 0xFFFFFFFF
-        h ^= h >> 13
-        h = (h * 0xC2B2AE35) & 0xFFFFFFFF
-        h ^= h >> 16
-        return h
-
-
-    @triton.jit
-    def murmur3_mix(h: tl.uint32, k: tl.uint32) -> tl.uint32:
-        c1: tl.uint32 = 0xCC9E2D51
-        c2: tl.uint32 = 0x1B873593
-        r1: tl.constexpr = 15
-        r2: tl.constexpr = 13
-        mm: tl.uint32 = 5
-        nn: tl.uint32 = 0xE6546B64
-
-        k = (k * c1) & 0xFFFFFFFF
-        k = rotl32(k, r1)
-        k = (k * c2) & 0xFFFFFFFF
-        h ^= k
-        h = rotl32(h, r2)
-        h = (h * mm + nn) & 0xFFFFFFFF
-        return h
-
-    @triton.jit
-    def murmur_hash32_kernel(
-        seed_ptr, positions_ptr, col_indices_ptr, output_ptr, num_rows, num_cols, BLOCK_SIZE: tl.constexpr
-    ):
-        pid_row = tl.program_id(0)
-        pid_col = tl.program_id(1)
-        col_offsets = pid_col * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
-        mask = col_offsets < num_cols
-        seed = tl.load(seed_ptr + pid_row).to(tl.uint64)
-        pos = tl.load(positions_ptr + pid_row).to(tl.uint32)
-        col = tl.load(col_indices_ptr + col_offsets, mask=mask, other=0).to(tl.uint32)
-        h: tl.uint32 = 0
-        k: tl.uint32 = (seed & 0xFFFFFFFF).to(tl.uint32)
-        h = murmur3_mix(h, k)
-        k = ((seed >> 32) & 0xFFFFFFFF).to(tl.uint32)
-        h = murmur3_mix(h, k)
-        h = murmur3_mix(h, pos)
-        h = murmur3_mix(h, col)
-        h ^= 16
-        h = fmix32(h)
-        tl.store(output_ptr + pid_row * num_cols + col_offsets, h, mask=mask)
-
-    def triton_murmur_hash32(
-        seeds: torch.Tensor, positions: torch.Tensor, columns: torch.Tensor
-    ) -> torch.Tensor:
-        rows = seeds.shape[0]
-        count = columns.shape[0]
-        hashed = torch.empty((rows, count), dtype=torch.uint32, device=seeds.device)
-        block = 1024
-        murmur_hash32_kernel[(rows, triton.cdiv(count, block))](
-            seeds, positions, columns, hashed, rows, count, BLOCK_SIZE=block
-        )
-        return hashed
+def triton_murmur_hash32(
+    seeds: torch.Tensor, positions: torch.Tensor, columns: torch.Tensor
+) -> torch.Tensor:
+    rows = seeds.shape[0]
+    count = columns.shape[0]
+    hashed = torch.empty((rows, count), dtype=torch.uint32, device=seeds.device)
+    block = 1024
+    murmur_hash32_kernel[(rows, triton.cdiv(count, block))](
+        seeds, positions, columns, hashed, rows, count, BLOCK_SIZE=block
+    )
+    return hashed

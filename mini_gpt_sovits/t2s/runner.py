@@ -15,7 +15,6 @@ import torch
 from mini_gpt_sovits.platform import current_platform
 from mini_gpt_sovits.t2s.decode_kernels import (
     DECODE_BURST_STEPS,
-    HAS_TRITON_GDC,
     MAX_GDC_ROWS,
     MAX_GEMV_ROWS,
     SPLITK_DOWN_SPLITS,
@@ -25,6 +24,7 @@ from mini_gpt_sovits.t2s.decode_kernels import (
     decode_attention,
     decode_projection,
     embed_decode_fused,
+    has_triton_gdc,
     normalized_projection,
     prepare_burst_decode,
     splitk_residual_norm,
@@ -531,7 +531,7 @@ class TextToSemanticRunner:
         use_pdl = self.use_pdl
         use_splitk = batch_size > MAX_GEMV_ROWS
         use_gdc = (
-            use_pdl and HAS_TRITON_GDC and use_splitk and batch_size <= MAX_GDC_ROWS
+            use_pdl and has_triton_gdc() and use_splitk and batch_size <= MAX_GDC_ROWS
         )
         # note (XXXXRT666): the sampler's scratch row is one past the request table. Padded rows never write a physical slot.
         hidden, offsets = embed_decode_fused(
