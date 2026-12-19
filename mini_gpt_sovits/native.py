@@ -10,6 +10,7 @@ from pathlib import Path
 
 from huggingface_hub import snapshot_download
 
+from mini_gpt_sovits import webui
 from mini_gpt_sovits.checkpoint import COMPONENT_PATTERNS, resolve_snapshot
 
 
@@ -59,6 +60,10 @@ def server_arguments(args: argparse.Namespace, directory: Path) -> list[str]:
         arguments.append("--full-precision")
     else:
         pass
+    if args.webui:
+        arguments += ["--web-ui", str(webui.PAGE)]
+    else:
+        pass
     return arguments
 
 
@@ -91,6 +96,7 @@ def parser() -> argparse.ArgumentParser:
         "--semantic-bits", type=int, choices=(6, 16), help="text-to-semantic weights in 6 bits (the default) or float16"
     )
     parser.add_argument("--full-precision", action="store_true", help="compute everything in float32")
+    parser.add_argument("--webui", action="store_true", help="serve a page for trying the model at /")
     return parser
 
 

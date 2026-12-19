@@ -58,6 +58,14 @@ curl -s http://127.0.0.1:8000/v1/audio/speech -H 'Content-Type: application/json
 
 On macOS the server runs one request at a time and queues two more (`--max-queued-requests`); the rest get 503. `ref_audio` may name a file only inside `--allowed-local-media-path`. `--semantic-bits 16` keeps the text-to-semantic model in float16 instead of 6 bits, and `--native-server` or `MINI_GPT_SOVITS_NATIVE_SERVER` points at a runtime built elsewhere.
 
+## Web page
+
+```bash
+mini-gpt-sovits --model XXXXRT/GPT-SoVITS-v2ProPlus --port 8000 --webui
+```
+
+`--webui` serves a page at `http://127.0.0.1:8000/`, on Linux, Windows and macOS alike. Upload or record a 3-10 second reference, type its transcript and the text to speak, and the audio plays as it streams in; each result keeps its timing and a WAV download. The page talks only to the server that serves it and keeps its settings in the browser.
+
 ## Your own weights
 
 ```bash

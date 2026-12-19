@@ -21,6 +21,7 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from mini_gpt_sovits import webui
 from mini_gpt_sovits.pipeline import Pipeline, PipelineOptions
 from mini_gpt_sovits.preprocess import RequestError
 
@@ -309,6 +310,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--log-level", default="info")
+    parser.add_argument("--webui", action="store_true", help="serve a page for trying the model at /")
     defaults = PipelineOptions()
     for field in fields(PipelineOptions):
         default = getattr(defaults, field.name)
@@ -325,7 +327,12 @@ def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=args.log_level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     options = PipelineOptions(**{field.name: getattr(args, field.name) for field in fields(PipelineOptions)})
     pipeline = Pipeline(args.model, options)
-    uvicorn.run(create_app(pipeline), host=args.host, port=args.port, log_level=args.log_level)
+    app = create_app(pipeline)
+    if args.webui:
+        webui.mount(app)
+    else:
+        pass
+    uvicorn.run(app, host=args.host, port=args.port, log_level=args.log_level)
 
 
 if __name__ == "__main__":

@@ -42,6 +42,9 @@ mini-gpt-sovits = "mini_gpt_sovits.cli:main"
 [tool.setuptools.packages.find]
 include = ["mini_gpt_sovits*"]
 
+[tool.setuptools.package-data]
+mini_gpt_sovits = ["webui/*.html"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

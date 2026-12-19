@@ -7,7 +7,7 @@
 //       [--port P] [--max-queued-requests N] [--request-timeout-s S]
 //       [--allowed-local-media-path DIR] [--text-data DIR]
 //       [--max-semantic-batch N] [--max-decode-batch N]
-//       [--semantic-bits 6|16] [--full-precision]
+//       [--semantic-bits 6|16] [--full-precision] [--web-ui PAGE]
 //
 // Request fields: input (at most 10000 characters), model (the served name,
 // when given), voice (or speaker; only "default"), language (Chinese, the
@@ -30,16 +30,21 @@
 // runs at a time and N more (2 by default) may wait; the rest get 503. A
 // request not done S seconds (600 by default) after it arrives is cancelled,
 // with 504 or an early end to its stream, and so is a request whose client
-// disconnects. A request body over 32 MiB gets 413.
+// disconnects. A request body over 32 MiB gets 413. --web-ui serves the HTML
+// file PAGE at / (mini-gpt-sovits --webui passes the package's page).
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
 
 #include "common/asr_service.h"
 #include "common/generation.h"
+#include "common/http.h"
 #include "common/layers.h"
 #include "common/reference_audio.h"
 #include "common/speech_service.h"
@@ -56,13 +61,39 @@ public:
   GptSovitsService(const std::filesystem::path &model_directory,
                    const gpt_sovits::ModelOptions &options,
                    int max_queued_requests, double request_timeout_seconds,
-                   std::optional<std::filesystem::path> allowed_directory)
+                   std::optional<std::filesystem::path> allowed_directory,
+                   std::optional<std::string> web_page)
       : SpeechServedModel(gpt_sovits::kMaxRequestBodyBytes, max_queued_requests,
                           request_timeout_seconds),
         model_(model_directory, options),
-        allowed_directory_(std::move(allowed_directory)) {}
+        allowed_directory_(std::move(allowed_directory)),
+        web_page_(std::move(web_page)) {}
+
+  void AddHandlers(mg_context *context,
+                   omni_server::TranscriptionWorker &worker) override {
+    SpeechServedModel::AddHandlers(context, worker);
+    if (web_page_.has_value()) {
+      mg_set_request_handler(context, "/$", HandlePage, this);
+    } else {
+    }
+  }
 
 private:
+  static int HandlePage(mg_connection *connection, void *data) {
+    const auto &service = *static_cast<const GptSovitsService *>(data);
+    const char *method = mg_get_request_info(connection)->request_method;
+    if (std::strcmp(method, "GET") != 0 && std::strcmp(method, "HEAD") != 0) {
+      omni_server::WriteResponse(connection, 405, "Method Not Allowed",
+                                 "text/plain", "");
+      return 405;
+    } else {
+      omni_server::WriteResponse(connection, 200, "OK",
+                                 "text/html; charset=utf-8",
+                                 *service.web_page_);
+      return 200;
+    }
+  }
+
   int SampleRate() const override { return model_.sample_rate(); }
 
   speech_service::SpeechJob ParseSpeech(const Json &body) override {
@@ -94,6 +125,7 @@ private:
 
   const gpt_sovits::GptSovitsModel model_;
   const std::optional<std::filesystem::path> allowed_directory_;
+  const std::optional<std::string> web_page_;
 };
 
 int BatchSize(const std::string &flag, const std::string &value) {
@@ -110,10 +142,11 @@ int BatchSize(const std::string &flag, const std::string &value) {
 int main(int argc, char **argv) {
   gpt_sovits::ModelOptions options;
   std::optional<std::filesystem::path> allowed_directory;
+  std::optional<std::string> web_page;
   asr_service::ServedKind kind;
   kind.model_kind = "gpt_sovits";
   speech_service::AddSpeechFlags(
-      kind, [&options, &allowed_directory](
+      kind, [&options, &allowed_directory, &web_page](
                 const std::filesystem::path &model_directory,
                 int max_queued_requests, double request_timeout_seconds) {
         // Note (XXXXRT666): --full-precision is read once every flag is.
@@ -121,7 +154,7 @@ int main(int argc, char **argv) {
         mlx::core::set_cache_limit(gpt_sovits::kCacheLimitBytes);
         return std::make_unique<GptSovitsService>(
             model_directory, options, max_queued_requests,
-            request_timeout_seconds, allowed_directory);
+            request_timeout_seconds, allowed_directory, web_page);
       });
   speech_service::AddLocalMediaFlag(kind, allowed_directory);
   kind.flags["--text-data"] = [&options](const std::string &value) {
@@ -135,6 +168,16 @@ int main(int argc, char **argv) {
   };
   kind.flags["--semantic-bits"] = [&options](const std::string &value) {
     options.semantic_bits = gpt_sovits::ParseSemanticBits(value);
+  };
+  kind.flags["--web-ui"] = [&web_page](const std::string &value) {
+    std::ifstream file(value, std::ios::binary);
+    if (!file) {
+      throw std::invalid_argument("--web-ui cannot read " + value);
+    } else {
+      std::ostringstream page;
+      page << file.rdbuf();
+      web_page = page.str();
+    }
   };
   return asr_service::Serve(argc, argv, kind);
 }

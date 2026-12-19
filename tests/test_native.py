@@ -67,6 +67,13 @@ def test_macos_serves_with_the_native_runtime(monkeypatch):
     assert calls == [["--model", "m"]]
 
 
+def test_webui_hands_the_packaged_page_to_the_server(tmp_path):
+    args = native.parser().parse_args(["--model", "m", "--webui"])
+    arguments = native.server_arguments(args, tmp_path)
+    page = arguments[arguments.index("--web-ui") + 1]
+    assert open(page, encoding="utf-8").read().startswith("<!DOCTYPE html>")
+
+
 def test_convert_is_a_subcommand(monkeypatch):
     calls: list[list[str]] = []
     monkeypatch.setattr(convert, "main", calls.append)
