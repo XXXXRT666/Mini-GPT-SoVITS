@@ -20,7 +20,7 @@ from mini_gpt_sovits.sovits_v5.dit_embeddings import (
 from mini_gpt_sovits.sovits_v5.mel import MEL_CHANNELS
 from mini_gpt_sovits.platform import HAS_FA3_WHEEL, current_platform
 
-if current_platform.is_cuda():
+if current_platform.has_triton():
     import triton
     import triton.language as tl
 else:
@@ -106,7 +106,7 @@ def modulated_layer_norm(
     )
 
 
-if current_platform.is_cuda():
+if current_platform.has_triton():
 
     @triton.jit
     def rotary_kernel(

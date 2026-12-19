@@ -73,7 +73,7 @@ FEATURE_WAVENET_LAYERS = 8
 def supports_v5_block_graphs(device: torch.device, dtype: torch.dtype) -> bool:
     return (
         device.type == "cuda"
-        and current_platform.is_cuda()
+        and current_platform.has_triton()
         and dtype == torch.float16
         and torch.cuda.get_device_capability(device)[0] >= 8
     )

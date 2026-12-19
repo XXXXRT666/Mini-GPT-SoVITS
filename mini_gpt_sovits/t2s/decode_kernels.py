@@ -674,7 +674,7 @@ def supports_pdl(device: torch.device) -> bool:
     """True on Hopper SM90+ NVIDIA GPUs where Triton supports programmatic dependent launch."""
     return (
         device.type == "cuda"
-        and current_platform.is_cuda()
+        and current_platform.has_triton()
         and torch.cuda.get_device_capability(device)[0] >= 9
     )
 
@@ -1161,7 +1161,7 @@ def warm_burst_decode_kernels(
     eos_token_id: int,
 ) -> None:
     """Compile the out-of-graph burst-decode Triton kernels for every reachable block size without writing state."""
-    if not current_platform.is_cuda() or decode_inputs.device.type != "cuda":
+    if not current_platform.has_triton() or decode_inputs.device.type != "cuda":
         return
     else:
         pass

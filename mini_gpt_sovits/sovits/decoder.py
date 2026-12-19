@@ -496,7 +496,7 @@ class Generator(nn.Module):
             hidden_states = hidden_states + timbre_bias
         else:
             pass
-        if self.fuse_activations and latent.is_cuda and current_platform.is_cuda():
+        if self.fuse_activations and latent.is_cuda and current_platform.has_triton():
             valid_lengths = (
                 frame_lengths
                 if frame_lengths is not None

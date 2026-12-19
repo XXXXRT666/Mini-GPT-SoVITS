@@ -5,11 +5,16 @@ from __future__ import annotations
 
 import functools
 import importlib.util
+import os
 import sys
 
 import torch
 
-HAS_TRITON = importlib.util.find_spec("triton") is not None
+# note (XXXXRT666): MINI_GPT_SOVITS_DISABLE_TRITON=1 runs the plain PyTorch paths, for a Windows install whose Triton cannot compile.
+HAS_TRITON = (
+    importlib.util.find_spec("triton") is not None
+    and os.environ.get("MINI_GPT_SOVITS_DISABLE_TRITON") != "1"
+)
 HAS_FA3_WHEEL = sys.platform == "linux" and importlib.util.find_spec("sgl_fa3") is not None
 
 

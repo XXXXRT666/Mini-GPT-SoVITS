@@ -15,7 +15,7 @@ from transformers import BertModel
 from mini_gpt_sovits.attention import CUDNN_ATTENTION_OFF
 from mini_gpt_sovits.platform import HAS_FA3_WHEEL, current_platform
 
-if current_platform.is_cuda():
+if current_platform.has_triton():
     import triton
     import triton.language as tl
 else:
@@ -100,7 +100,7 @@ class FastChineseBertTokenizer:
         return token_rows, is_direct
 
 
-if current_platform.is_cuda():
+if current_platform.has_triton():
 
     @triton.jit
     def bert_add_layer_norm_kernel(
@@ -177,7 +177,7 @@ def supports_fast_bert(model: BertModel) -> bool:
     config = model.config
     head_dim = config.hidden_size // config.num_attention_heads
     return (
-        current_platform.is_cuda()
+        current_platform.has_triton()
         and weight.device.type == "cuda"
         and weight.dtype == torch.float16
         and torch.cuda.get_device_capability(weight.device)[0] >= 8

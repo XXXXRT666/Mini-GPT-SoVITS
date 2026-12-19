@@ -20,7 +20,7 @@ CONV_POST_KERNEL_SIZE = 7
 NARROW_CHANNELS = (16, 24, 32, 48, 64)
 CONV_POST_CHANNELS = (8, 16, 24, 32)
 
-if current_platform.is_cuda():
+if current_platform.has_triton():
     import triton
     import triton.language as tl
     from triton.language.extra import libdevice

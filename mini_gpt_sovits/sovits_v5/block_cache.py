@@ -12,7 +12,7 @@ from torch import nn
 
 from mini_gpt_sovits.platform import current_platform
 
-if current_platform.is_cuda():
+if current_platform.has_triton():
     import triton
     import triton.language as tl
 else:
@@ -39,7 +39,7 @@ CACHE_ROWS_BLOCK_MIN = 16
 CACHE_SAMPLES_BLOCK_MIN = 256
 
 
-if current_platform.is_cuda():
+if current_platform.has_triton():
 
     @triton.jit(
         do_not_specialize=[
@@ -193,7 +193,7 @@ class BlockCache:
             and self.front_replay is not None
             and self.branch_count <= MAX_COMPACT_ROWS
             and front.is_cuda
-            and current_platform.is_cuda()
+            and current_platform.has_triton()
         ):
             rows, samples, channels = self.front_residuals.shape
             residual = torch.empty_like(self.front_residuals)
@@ -317,7 +317,7 @@ def warm_block_cache_kernels(
     max_samples: int,
 ) -> None:
     """Compile the out-of-graph V5 block-cache Triton kernels for every reachable tile."""
-    if not current_platform.is_cuda() or device.type != "cuda":
+    if not current_platform.has_triton() or device.type != "cuda":
         return
     else:
         pass
