@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
 import numpy as np
 import torch
@@ -247,6 +247,13 @@ def load_sovits_config(checkpoint: Path) -> SoVITSConfig | SoVITSV5Config:
         return SoVITSConfig(**config)
 
 
+# note (XXXXRT666): a continue message carries the unfinished batch's generator and its jobs back through the queue.
+VocoderMessage = (
+    tuple[Literal["complete", "prefix"], SpeechJob]
+    | tuple[Literal["continue"], tuple[Iterator[list[VocoderRequest] | None], list[SpeechJob]]]
+)
+
+
 class Vocoder:
     """The SoVITS synthesizer, its batch size and decode defaults, and a worker thread that serves finished sentences."""
 
@@ -330,8 +337,8 @@ class Vocoder:
             pass
         self.host_copy = HostAudioCopy() if self.use_cuda_batches else None
         self.sample_rate = self.synthesizer.sample_rate
-        self.inbox: queue.SimpleQueue[tuple[str, object] | None] = queue.SimpleQueue()
-        self.pending: deque[tuple[str, object]] = deque()
+        self.inbox: queue.SimpleQueue[VocoderMessage | None] = queue.SimpleQueue()
+        self.pending: deque[VocoderMessage | None] = deque()
         self.thread = threading.Thread(target=self.loop, name="vocoder", daemon=True)
 
     def stream_context(self) -> torch.cuda.StreamContext | nullcontext[None]:
@@ -456,7 +463,7 @@ class Vocoder:
                 request.finish()
             yield requests
 
-    def next_message(self) -> tuple[str, object] | None:
+    def next_message(self) -> VocoderMessage | None:
         if self.pending:
             return self.pending.popleft()
         else:
@@ -508,21 +515,22 @@ class Vocoder:
         else:
             pass
         while (message := self.next_message()) is not None:
-            kind, item = message
-            if kind == "continue":
-                work, jobs = item
-            elif isinstance(item, SpeechJob) and item.sink.cancelled:
-                if item.state.stream is not None:
-                    item.state.stream.waveforms.clear()
-                else:
-                    pass
-                continue
-            elif kind == "prefix":
-                jobs = [item]
-                work = self.batches(jobs, prefix=True)
+            if message[0] == "continue":
+                work, jobs = message[1]
             else:
-                jobs = self.collect(item)
-                work = self.batches(jobs)
+                kind, job = message
+                if job.sink.cancelled:
+                    if job.state.stream is not None:
+                        job.state.stream.waveforms.clear()
+                    else:
+                        pass
+                    continue
+                elif kind == "prefix":
+                    jobs = [job]
+                    work = self.batches(jobs, prefix=True)
+                else:
+                    jobs = self.collect(job)
+                    work = self.batches(jobs)
             try:
                 result = next(work)
             except Exception as error:

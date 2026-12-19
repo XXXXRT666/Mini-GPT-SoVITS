@@ -109,7 +109,7 @@ def split_sentences(text: str) -> list[str]:
         raise ValueError(f"Text is longer than {MAX_REQUEST_CHARACTERS} characters")
     else:
         pass
-    sentences = []
+    sentences: list[str] = []
     for line in text.splitlines():
         quotes = [match.span() for match in QUOTED_TEXT.finditer(line)]
         parts: list[str] = []

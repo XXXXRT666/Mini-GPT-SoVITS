@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
+from typing import Any
 
 import inflect
 
@@ -109,18 +110,26 @@ def spell_currency(amount: str, names: CurrencyNames) -> str:
         return f"zero {names.units}"
 
 
+def number_words(number_speller: inflect.engine, number: int | str, **options: Any) -> str:
+    """inflect's words for one number; without wantlist it returns a single string."""
+    # note (XXXXRT666): int is a numbers.Number at run time, which the type checker does not know.
+    words = number_speller.number_to_words(number, **options)  # type: ignore[arg-type]
+    assert isinstance(words, str)
+    return words
+
+
 def spell_time(match: re.Match[str], number_speller: inflect.engine) -> str:
     """Reads H:MM as written, leaving any am or pm after it to the text."""
     hours, minutes = int(match.group(1)), int(match.group(2))
-    hour_words = number_speller.number_to_words(hours)
+    hour_words = number_words(number_speller, hours)
     if minutes == 0 and hours <= 12:
         return f"{hour_words} o'clock"
     elif minutes == 0:
         return f"{hour_words} hundred"
     elif minutes < 10:
-        return f"{hour_words} oh {number_speller.number_to_words(minutes)}"
+        return f"{hour_words} oh {number_words(number_speller, minutes)}"
     else:
-        return f"{hour_words} {number_speller.number_to_words(minutes)}"
+        return f"{hour_words} {number_words(number_speller, minutes)}"
 
 
 def spell_measurement(match: re.Match[str]) -> str:
@@ -137,13 +146,13 @@ def spell_decimal(match: re.Match[str]) -> str:
 
 def spell_fraction(match: re.Match[str], number_speller: inflect.engine) -> str:
     numerator, denominator = map(int, match.group().split("/"))
-    numerator_words = number_speller.number_to_words(numerator)
+    numerator_words = number_words(number_speller, numerator)
     if denominator == 2:
         return f"{numerator_words} {'half' if numerator == 1 else 'halves'}"
     elif denominator == 1:
         return numerator_words
     else:
-        denominator_words = number_speller.ordinal(number_speller.number_to_words(denominator))
+        denominator_words = number_speller.ordinal(number_words(number_speller, denominator))
         plural_suffix = "s" if numerator > 1 else ""
         return f"{numerator_words} {denominator_words}{plural_suffix}"
 
@@ -154,13 +163,13 @@ def spell_number(match: re.Match[str], number_speller: inflect.engine) -> str:
     if number == 2000:
         return "two thousand"
     elif 2000 < number < 2010:
-        return f"two thousand {number_speller.number_to_words(number % 100)}"
+        return f"two thousand {number_words(number_speller, number % 100)}"
     elif 1000 < number < 3000 and number % 100 == 0:
-        return f"{number_speller.number_to_words(number // 100)} hundred"
+        return f"{number_words(number_speller, number // 100)} hundred"
     elif 1000 < number < 3000:
-        return number_speller.number_to_words(number, andword="", zero="oh", group=2).replace(", ", " ")
+        return number_words(number_speller, number, andword="", zero="oh", group=2).replace(", ", " ")
     else:
-        return number_speller.number_to_words(number, andword="")
+        return number_words(number_speller, number, andword="")
 
 
 def normalize_english_text(text: str, number_speller: inflect.engine) -> str:
@@ -185,7 +194,7 @@ def normalize_english_text(text: str, number_speller: inflect.engine) -> str:
         text = DOLLARS_SUFFIX_PATTERN.sub(lambda match: spell_currency(match.group(1), DOLLAR_NAMES), text)
         text = DECIMAL_PATTERN.sub(spell_decimal, text)
         text = FRACTION_PATTERN.sub(lambda match: spell_fraction(match, number_speller), text)
-        text = ORDINAL_PATTERN.sub(lambda match: number_speller.number_to_words(match.group()), text)
+        text = ORDINAL_PATTERN.sub(lambda match: number_words(number_speller, match.group()), text)
         text = NUMBER_PATTERN.sub(lambda match: spell_number(match, number_speller), text)
     else:
         pass

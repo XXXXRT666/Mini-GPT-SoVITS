@@ -166,7 +166,7 @@ def parse_request(body: Mapping[str, object], sovits_version: SoVITSVersion) -> 
     language = body.get("language")
     if language is None:
         language = DEFAULT_LANGUAGE
-    elif language not in FRONTEND_LANGUAGES:
+    elif not isinstance(language, str) or language not in FRONTEND_LANGUAGES:
         raise RequestError(
             f"{REQUEST_ERROR_PREFIX} language must be one of {', '.join(FRONTEND_LANGUAGES)}; got {language!r}"
         )

@@ -6,6 +6,7 @@ from __future__ import annotations
 import torch
 import torch.nn.functional as F
 
+from mini_gpt_sovits import nn
 from mini_gpt_sovits.platform import current_platform
 
 
@@ -21,7 +22,7 @@ def channels_last_strides(weight: torch.Tensor) -> torch.Tensor:
 
 
 def channels_last_weight(
-    conv: torch.nn.Conv1d | torch.nn.ConvTranspose1d,
+    conv: nn.Conv1d | nn.ConvTranspose1d,
 ) -> torch.Tensor:
     """The conv's weight with channels-last strides; the module's weight is left as
     is."""
@@ -44,7 +45,7 @@ def channels_last_folded_weight(weight: torch.Tensor, stride: int) -> torch.Tens
 
 def channels_last_conv1d(
     hidden_states: torch.Tensor,
-    conv: torch.nn.Conv1d,
+    conv: nn.Conv1d,
     weight: torch.Tensor,
     bias: torch.Tensor | None,
     length: int,
@@ -91,7 +92,7 @@ def channels_last_conv1d(
 
 def channels_last_conv_transpose1d(
     hidden_states: torch.Tensor,
-    conv: torch.nn.ConvTranspose1d,
+    conv: nn.ConvTranspose1d,
     weight: torch.Tensor,
     bias: torch.Tensor | None,
 ) -> torch.Tensor:

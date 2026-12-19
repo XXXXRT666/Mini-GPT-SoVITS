@@ -154,6 +154,7 @@ def residual_convolution(
         frames = mask.shape[1] if mask is not None else input_frames
     else:
         pass
+    total: torch.Tensor | None
     if accumulated is not None:
         total = accumulated
     else:
@@ -247,7 +248,7 @@ def residual_convolution(
     else:
         update = channels_last_conv1d(inputs, layer, layer.weight, None, inputs.shape[1] - 2 * layer.padding[0])
     dilation = 1 if next_convolution is None else next_convolution.dilation[0]
-    left = next_convolution.padding[0] if dilation > 1 else 0
+    left = next_convolution.padding[0] if next_convolution is not None and dilation > 1 else 0
     padded = triton.cdiv(frames + 2 * left, dilation) * dilation
     activated = update.new_empty((batch, padded, channels)) if next_convolution is not None else None
     grid = (triton.cdiv(padded * channels, ELEMENTS_PER_PROGRAM), batch)
@@ -292,9 +293,12 @@ def fused_residual_block(
 ) -> torch.Tensor:
     """Use one kernel between adjacent convolutions, including the padding for the next dilation."""
     frames = hidden.shape[1]
+    # note (XXXXRT666): every convolution but the last returns the next one's input.
+    current: torch.Tensor | None = activated
     for index, (first, second) in enumerate(zip(dilated, regular, strict=True)):
-        _, activated = residual_convolution(
-            activated,
+        assert current is not None
+        _, current = residual_convolution(
+            current,
             first,
             mask,
             None,
@@ -304,11 +308,11 @@ def fused_residual_block(
             valid_lengths=valid_lengths,
             packed_weight=(None if packed_weights is None else packed_weights.get(id(first))),
         )
-        assert activated is not None
+        assert current is not None
         following = dilated[index + 1] if index + 1 < len(dilated) else None
         is_last = following is None
-        hidden, activated = residual_convolution(
-            activated,
+        total, current = residual_convolution(
+            current,
             second,
             mask,
             hidden,
@@ -321,7 +325,8 @@ def fused_residual_block(
             output_scale=output_scale if is_last else 1.0,
             output_leaky_slope=output_leaky_slope if is_last else 0.0,
         )
-        assert hidden is not None
+        assert total is not None
+        hidden = total
     return hidden
 
 

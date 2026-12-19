@@ -61,7 +61,7 @@ def test_main_replaces_itself_with_the_server(tmp_path, monkeypatch):
 
 def test_macos_serves_with_the_native_runtime(monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
-    calls = []
+    calls: list[list[str]] = []
     monkeypatch.setattr(native, "main", calls.append)
     cli.main(["--model", "m"])
     assert calls == [["--model", "m"]]

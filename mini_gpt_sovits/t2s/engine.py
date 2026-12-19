@@ -136,7 +136,7 @@ class TextToSemanticEngine:
         self.thread = threading.Thread(target=self.loop, name="t2s-engine", daemon=True)
         self.failure: BaseException | None = None
 
-    def stream_context(self) -> torch.cuda.StreamContext | torch.cuda.device:
+    def stream_context(self) -> torch.cuda.StreamContext | torch.device:
         if self.stream is not None:
             return torch.cuda.stream(self.stream)
         else:
@@ -189,16 +189,16 @@ class TextToSemanticEngine:
             if item is None:
                 return False
             else:
-                item, ready = item
+                jobs, ready = item
                 if ready is not None and self.stream is not None:
                     self.stream.wait_event(ready)
                 else:
                     pass
-                for job in item:
+                for job in jobs:
                     job.prompt_length = job.state.phone_ids.shape[0] + job.state.prompt_semantic_ids.shape[0]
                     self.waiting.append(job)
-                if len(item) > 1:
-                    self.document_rows[item[0].group] = len(item)
+                if len(jobs) > 1:
+                    self.document_rows[jobs[0].group] = len(jobs)
                 else:
                     pass
             try:
@@ -255,7 +255,7 @@ class TextToSemanticEngine:
         if not self.waiting or not self.free_rows or self.hold_refill(len(self.free_rows)):
             return False
         else:
-            rows = []
+            rows: list[PrefillRow] = []
             tokens = 0
         while self.waiting and self.free_rows:
             job = self.waiting[0]

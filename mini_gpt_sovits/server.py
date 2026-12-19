@@ -14,6 +14,7 @@ import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from dataclasses import fields
+from typing import Any, Literal
 
 import numpy as np
 import uvicorn
@@ -32,50 +33,60 @@ MAX_OUTCOMES = 4096
 WARMUP_TONE_HZ = 220.0
 WARMUP_SAMPLE_RATE = 16000
 
+SinkEvent = (
+    tuple[Literal["audio"], np.ndarray]
+    | tuple[Literal["done"], dict[str, Any]]
+    | tuple[Literal["error"], BaseException]
+)
+# note (XXXXRT666): a sent entry runs its callback on the event loop and never reaches the reader.
+QueuedEvent = SinkEvent | tuple[Literal["sent"], Callable[[], None]]
+
 
 class AsyncSink:
     """Carries one request's audio and outcome from the vocoder thread to the event loop."""
 
     def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
         self.loop = loop
-        self.events: asyncio.Queue[tuple[str, object]] = asyncio.Queue()
+        self.events: asyncio.Queue[QueuedEvent] = asyncio.Queue()
         self.cancelled = False
 
-    def put(self, kind: str, value: object) -> None:
-        self.loop.call_soon_threadsafe(self.events.put_nowait, (kind, value))
+    def put(self, event: QueuedEvent) -> None:
+        self.loop.call_soon_threadsafe(self.events.put_nowait, event)
 
     def audio(self, samples: np.ndarray, sample_rate: int) -> None:
         del sample_rate
-        self.put("audio", samples)
+        self.put(("audio", samples))
 
     def finish(self, *, prompt_tokens: int, completion_tokens: int, finish_reason: str) -> None:
         self.put(
-            "done",
-            {
-                "finish_reason": finish_reason,
-                "usage": {
-                    "input_tokens": prompt_tokens,
-                    "output_tokens": completion_tokens,
-                    "total_tokens": prompt_tokens + completion_tokens,
+            (
+                "done",
+                {
+                    "finish_reason": finish_reason,
+                    "usage": {
+                        "input_tokens": prompt_tokens,
+                        "output_tokens": completion_tokens,
+                        "total_tokens": prompt_tokens + completion_tokens,
+                    },
                 },
-            },
+            )
         )
 
     def fail(self, error: BaseException) -> None:
-        self.put("error", error)
+        self.put(("error", error))
 
     def after_audio_sent(self, callback: Callable[[], None]) -> None:
         # note (XXXXRT666): the event loop reaches this entry only after the response has written the audio queued before it.
-        self.put("sent", callback)
+        self.put(("sent", callback))
 
-    async def next_event(self) -> tuple[str, object]:
+    async def next_event(self) -> SinkEvent:
         """The next audio, outcome or error; deferred callbacks run as they are reached."""
         while True:
-            kind, value = await self.events.get()
-            if kind == "sent":
-                value()
+            event = await self.events.get()
+            if event[0] == "sent":
+                event[1]()
             else:
-                return kind, value
+                return event
 
 
 def wav_header(sample_rate: int, data_bytes: int) -> bytes:
@@ -126,10 +137,10 @@ def create_app(pipeline: Pipeline) -> FastAPI:
         sink = AsyncSink(asyncio.get_running_loop())
         pipeline.submit(warmup_body(), sink)
         while True:
-            kind, value = await sink.next_event()
-            if kind == "error":
-                raise RuntimeError("warmup request failed") from value
-            elif kind == "done":
+            event = await sink.next_event()
+            if event[0] == "error":
+                raise RuntimeError("warmup request failed") from event[1]
+            elif event[0] == "done":
                 break
             else:
                 pass
@@ -180,16 +191,16 @@ def create_app(pipeline: Pipeline) -> FastAPI:
             return error_response(error)
         sample_rate = pipeline.sample_rate
         if not stream:
-            chunks = []
+            chunks: list[np.ndarray] = []
             try:
                 while True:
-                    kind, value = await sink.next_event()
-                    if kind == "audio":
-                        chunks.append(value)
-                    elif kind == "error":
-                        return error_response(value)
+                    event = await sink.next_event()
+                    if event[0] == "audio":
+                        chunks.append(event[1])
+                    elif event[0] == "error":
+                        return error_response(event[1])
                     else:
-                        outcome = value
+                        outcome = event[1]
                         break
             except asyncio.CancelledError:
                 sink.cancelled = True
@@ -219,20 +230,19 @@ def create_app(pipeline: Pipeline) -> FastAPI:
         else:
             pass
 
-        async def events() -> AsyncIterator[tuple[str, object]]:
+        async def events() -> AsyncIterator[SinkEvent]:
             """The stream's events; a finished or failed stream leaves its outcome for GET /v1/audio/speech/{id}."""
-            event = first
+            event: SinkEvent = first
             while True:
-                kind, value = event
-                if kind == "done":
-                    remember(speech_id, value)
-                elif kind == "error":
-                    logger.error("Streamed request %s failed: %s", speech_id, value)
-                    remember(speech_id, {"finish_reason": "error", "error": {"message": str(value)}})
+                if event[0] == "done":
+                    remember(speech_id, event[1])
+                elif event[0] == "error":
+                    logger.error("Streamed request %s failed: %s", speech_id, event[1])
+                    remember(speech_id, {"finish_reason": "error", "error": {"message": str(event[1])}})
                 else:
                     pass
                 yield event
-                if kind != "audio":
+                if event[0] != "audio":
                     return
                 else:
                     event = await sink.next_event()
@@ -242,23 +252,24 @@ def create_app(pipeline: Pipeline) -> FastAPI:
                 yield wav_header(sample_rate, 0xFFFFFFFF)
             else:
                 pass
-            async for kind, value in events():
-                if kind == "audio":
-                    yield value.astype("<i2", copy=False).tobytes()
+            async for event in events():
+                if event[0] == "audio":
+                    yield event[1].astype("<i2", copy=False).tobytes()
                 else:
                     pass
 
         async def sse_body() -> AsyncIterator[bytes]:
-            async for kind, value in events():
-                if kind == "audio":
+            async for event in events():
+                payload: dict[str, object]
+                if event[0] == "audio":
                     payload = {
                         "type": "speech.audio.delta",
-                        "audio": base64.b64encode(value.astype("<i2", copy=False).tobytes()).decode(),
+                        "audio": base64.b64encode(event[1].astype("<i2", copy=False).tobytes()).decode(),
                     }
-                elif kind == "done":
-                    payload = {"type": "speech.audio.done", **value}
+                elif event[0] == "done":
+                    payload = {"type": "speech.audio.done", **event[1]}
                 else:
-                    payload = {"type": "error", "error": {"message": str(value)}}
+                    payload = {"type": "error", "error": {"message": str(event[1])}}
                 yield f"data: {json.dumps(payload)}\n\n".encode()
 
         async def guarded(body_iterator: AsyncIterator[bytes]) -> AsyncIterator[bytes]:

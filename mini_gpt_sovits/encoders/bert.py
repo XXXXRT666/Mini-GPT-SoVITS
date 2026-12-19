@@ -39,7 +39,7 @@ class ChineseBertEncoder:
     def from_directory(cls, directory: Path, *, device: torch.device, dtype: torch.dtype) -> ChineseBertEncoder:
         tokenizer = Tokenizer.from_file(str(directory / "tokenizer.json"))
         model = BertModel.from_pretrained(directory, dtype=dtype, add_pooling_layer=False)
-        return cls(tokenizer=tokenizer, model=model.to(device).eval(), device=device)
+        return cls(tokenizer=tokenizer, model=model.to(device).eval(), device=device)  # type: ignore[arg-type]  # transformers' wrapped .to
 
     @CUDNN_ATTENTION_OFF
     @torch.no_grad()
@@ -80,6 +80,7 @@ class ChineseBertEncoder:
                 mask = None
             else:
                 mask = (torch.arange(width) < torch.tensor(lengths)[:, None]).to(self.device, non_blocking=True)
+                assert config.pad_token_id is not None
                 rows = [row + [config.pad_token_id] * (width - len(row)) for row in rows]
             hidden = bert_hidden_states(
                 self.model,

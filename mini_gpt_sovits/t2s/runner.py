@@ -214,7 +214,7 @@ class PrefillGraph:
         rows: int,
         token_capacity: int,
         stream: torch.cuda.Stream,
-        pool: tuple[int, int],
+        pool: torch.cuda._POOL_HANDLE,
     ) -> None:
         config = model.config
         device = model.position_table.device

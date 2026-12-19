@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from itertools import product
 from math import prod
+from typing import Any
 
 import torch
 import torch.nn.functional as F
@@ -135,7 +136,8 @@ class ResidualCouplingBlock(nn.Module):
 
     def __init__(self, *, channels: int, hidden_channels: int, timbre_channels: int) -> None:
         super().__init__()
-        self.flows = nn.ModuleList()
+        # note (XXXXRT666): couplings alternate with Identity flip slots, so the list holds mixed module types.
+        self.flows: nn.ModuleList[Any] = nn.ModuleList()
         for _ in range(FLOW_COUNT):
             self.flows.append(
                 ResidualCouplingLayer(
@@ -235,7 +237,6 @@ class ResidualBlock(nn.Module):
             for layer in (dilated_convolution, convolution):
                 activated = F.leaky_relu(update, GENERATOR_LEAKY_SLOPE)
                 padding = layer.padding[0]
-                assert isinstance(padding, int)
                 dilation = layer.dilation[0]
                 if dilation == 1:
                     update = (
@@ -460,7 +461,9 @@ class Generator(nn.Module):
                 )
                 valid_frames *= upsample.stride[0]
                 valid_lengths = valid_lengths * upsample.stride[0]
-                activated_input = mask_and_activate(hidden_states, valid_lengths, GENERATOR_LEAKY_SLOPE)
+                activated_input: torch.Tensor | None = mask_and_activate(
+                    hidden_states, valid_lengths, GENERATOR_LEAKY_SLOPE
+                )
                 first_block_index = index * self.blocks_per_upsample
                 blocks = self.resblocks[first_block_index : first_block_index + self.blocks_per_upsample]
                 stage_slope = GENERATOR_LEAKY_SLOPE if index + 1 < upsample_count else GENERATOR_FINAL_LEAKY_SLOPE

@@ -207,6 +207,7 @@ class Pipeline:
                 item.work = self.preprocessor.prepare_batches(item.request, stream_first=item.request.stream)
             else:
                 pass
+            assert item.work is not None
             try:
                 if stream is not None:
                     with torch.cuda.stream(stream), torch.inference_mode():

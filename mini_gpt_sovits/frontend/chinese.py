@@ -383,7 +383,7 @@ class ChineseGraphemeToPhoneme:
             for word, part_of_speech in merge_for_tone_sandhi(tagged_words, dictionary_finals):
                 word_end = word_start + len(word)
                 if word in self.polyphonic_words:
-                    word_pinyins = list(self.polyphonic_words[word])
+                    word_pinyins: list[str | None] = list(self.polyphonic_words[word])
                 else:
                     word_pinyins = [
                         (self.polyphonic_words[character][0] if character in self.polyphonic_words else pinyin)

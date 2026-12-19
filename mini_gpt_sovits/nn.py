@@ -7,7 +7,7 @@ After GPT-SoVITS-Accelerate's Accel/PyTorch/nn.py, itself modified from labml's 
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
-from typing import TYPE_CHECKING, overload
+from typing import TYPE_CHECKING, Any, overload
 
 import torch
 from torch.nn import attention as attention, functional as functional, utils as utils
@@ -24,6 +24,22 @@ if TYPE_CHECKING:
         def __getitem__(self, idx: int) -> M: ...
         def __getitem__(self, idx: int | slice) -> M | ModuleList[M]: ...
         def __iter__(self) -> Iterator[M]: ...
+
+    class Sequential(torch.nn.Sequential):
+        # note (XXXXRT666): a Sequential mixes module types, so its items type as Any rather than Module.
+        @overload
+        def __getitem__(self, idx: slice) -> Sequential: ...
+        @overload
+        def __getitem__(self, idx: int) -> Any: ...
+        def __getitem__(self, idx: slice | int) -> Sequential | Any: ...
+        def __iter__(self) -> Iterator[Any]: ...
+
+    # note (XXXXRT666): no convolution here uses a string padding mode, so padding types as the integer tuple.
+    class Conv1d(torch.nn.Conv1d):
+        padding: tuple[int, ...]
+
+    class ConvTranspose1d(torch.nn.ConvTranspose1d):
+        padding: tuple[int, ...]
 
     class Linear(torch.nn.Linear):
         def __call__(self, input: torch.Tensor) -> torch.Tensor: ...

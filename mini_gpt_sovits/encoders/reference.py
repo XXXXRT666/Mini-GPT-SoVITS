@@ -133,7 +133,7 @@ class ReferenceEncoder:
         else:
             speaker_encoder = None
         return cls(
-            hubert=hubert.to(device).eval(),
+            hubert=hubert.to(device).eval(),  # type: ignore[arg-type]  # transformers' wrapped .to
             semantic_codec=semantic_codec.eval().requires_grad_(False),
             sovits_config=sovits_config,
             speaker_encoder=speaker_encoder,

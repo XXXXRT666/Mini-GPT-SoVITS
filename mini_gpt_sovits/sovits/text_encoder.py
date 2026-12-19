@@ -300,7 +300,9 @@ class TextEncoder(nn.Module):
         phone_lengths: list[int],
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Returns the prior mean and log-scale, each [batch, out_channels, frames / speed]."""
-        assert self.proj is not None, "this encoder was built without a prior projection"
+        assert self.proj is not None and self.out_channels is not None, (
+            "this encoder was built without a prior projection"
+        )
         hidden_states = self.encode(
             content,
             phone_ids,

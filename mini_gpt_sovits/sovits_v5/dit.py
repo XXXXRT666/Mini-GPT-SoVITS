@@ -208,7 +208,7 @@ class SelfAttention(nn.Module):
             query, key, value = projected.view(-1, 3, HEAD_COUNT, HEAD_CHANNELS).unbind(1)
             # note (XXXXRT666): a different voice can change the number of cache misses. Keep the attention backend fixed when the replay shrinks.
             attention = flash_attn_varlen_func if current_platform.supports_paged_fa3(query.device) else varlen_attn
-            attended = attention(
+            attended = attention(  # type: ignore[union-attr]
                 query,
                 key,
                 value,
@@ -491,7 +491,7 @@ class DiTBlockGraph:
         workspace: torch.Tensor,
         *,
         stream: torch.cuda.Stream,
-        pool: tuple[int, int],
+        pool: torch.cuda._POOL_HANDLE,
         block_range: slice = slice(None),
         mel_workspace: torch.Tensor | None = None,
         velocity_workspace: torch.Tensor | None = None,

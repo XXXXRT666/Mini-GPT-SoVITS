@@ -74,6 +74,12 @@ def split_script_runs(text: str) -> list[ScriptRun]:
     return runs
 
 
+def run_language(run: ScriptRun) -> SpanLanguage:
+    """The language of a digit run's neighbour; adjacent runs never share a label, so it is never a digit run."""
+    assert run.label != "digit"
+    return run.label
+
+
 def split_languages(text: str) -> list[LanguageSpan]:
     """Chinese and English spans of mixed text; a digit run joins the neighbouring span it reads with."""
     runs = split_script_runs(text)
@@ -84,17 +90,17 @@ def split_languages(text: str) -> list[LanguageSpan]:
         elif len(runs) == 1:
             language = "zh"
         elif index == 0:
-            language = runs[1].label
+            language = run_language(runs[1])
         elif index == len(runs) - 1:
             language = spans[-1].language
         else:
             left, right = spans[-1], runs[index + 1]
             if left.language == right.label or left.text[-1] in SENTENCE_PUNCTUATION:
-                language = right.label
+                language = run_language(right)
             elif run.text[-1] in FULL_STOPS or len(left.text) >= len(right.text):
                 language = left.language
             else:
-                language = right.label
+                language = run_language(right)
         if spans and spans[-1].language == language:
             spans[-1].text += run.text
         else:

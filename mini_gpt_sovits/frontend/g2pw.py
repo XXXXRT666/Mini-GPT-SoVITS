@@ -77,7 +77,7 @@ def phrase_tone3_pinyins(phrase: str) -> tuple[str, ...]:
             phrase,
             style=Style.TONE3,
             neutral_tone_with_five=True,
-            errors=list,
+            errors=list,  # type: ignore[arg-type]  # pypinyin accepts a callback returning a list
         )
     )
 
@@ -132,7 +132,7 @@ class G2PWPredictor:
 
     @classmethod
     def from_directory(cls, directory: Path, *, device: torch.device, dtype: torch.dtype) -> G2PWPredictor:
-        model = G2PWModel.from_pretrained(directory, dtype=dtype).to(device).eval()
+        model = G2PWModel.from_pretrained(directory, dtype=dtype).to(device).eval()  # type: ignore[arg-type]  # transformers' wrapped .to
         model.enable_fast_encoder()
         polyphonic_entries = read_character_table(directory / POLYPHONIC_CHARACTERS_FILE)
         monophonic_entries = read_character_table(directory / MONOPHONIC_CHARACTERS_FILE)
@@ -310,11 +310,11 @@ class G2PWPredictor:
                 input_ids[row, : lengths[index]] = torch.tensor(encoding.ids)
                 attention_mask[row, : lengths[index]] = True
                 for query_index, character_index in queries_by_context[context]:
-                    token_position = encoding.char_to_token(character_index)
-                    assert token_position is not None, (context, character_index)
+                    query_position = encoding.char_to_token(character_index)
+                    assert query_position is not None, (context, character_index)
                     query_indices.append(query_index)
                     text_indices.append(row)
-                    token_positions.append(token_position)
+                    token_positions.append(query_position)
                     character_ids.append(self.character_ids[context[character_index]])
             query_character_ids = torch.tensor(character_ids, device=self.device)
             with torch.inference_mode(), CUDNN_ATTENTION_OFF:

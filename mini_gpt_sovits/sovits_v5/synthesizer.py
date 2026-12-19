@@ -430,7 +430,7 @@ class ContentFeatureGraph:
         content_frame_capacity: int,
         phone_capacity: int,
         stream: torch.cuda.Stream,
-        pool: tuple[int, int],
+        pool: torch.cuda._POOL_HANDLE,
     ) -> None:
         weight = model.enc_p.ssl_proj.weight
         mel_frame_capacity = content_frame_capacity * V5_FEATURE_FRAME_STRIDE

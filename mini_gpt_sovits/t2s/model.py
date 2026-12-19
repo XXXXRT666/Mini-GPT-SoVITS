@@ -100,8 +100,10 @@ class GPTSoVITSDecoderLayer(nn.Module):
 
     def prefill_attention(self, projected: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         """Attend over equal-width rows and return their flattened token outputs."""
-        heads = projected.view(mask.shape[0], -1, 3, self.head_count, self.head_dim).permute(2, 0, 3, 1, 4).unbind()
-        attended = F.scaled_dot_product_attention(*heads, mask)
+        query, key, value = (
+            projected.view(mask.shape[0], -1, 3, self.head_count, self.head_dim).permute(2, 0, 3, 1, 4).unbind()
+        )
+        attended = F.scaled_dot_product_attention(query, key, value, mask)
         return attended.transpose(1, 2).reshape(-1, self.head_count * self.head_dim)
 
     def close_block(

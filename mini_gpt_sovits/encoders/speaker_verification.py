@@ -55,6 +55,7 @@ def clipped_relu(x: torch.Tensor) -> torch.Tensor:
 
 def fold_batch_norm(convolution: nn.Conv2d, norm: nn.BatchNorm2d) -> nn.Identity:
     """Folds an inference BatchNorm into the convolution before it; returns the Identity that takes the norm's place."""
+    assert norm.running_mean is not None and norm.running_var is not None
     scale = norm.weight / torch.sqrt(norm.running_var + norm.eps)
     bias = norm.bias - norm.running_mean * scale
     if convolution.bias is not None:
@@ -107,7 +108,7 @@ class ERes2NetV2Block(nn.Module):
             stride=stride,
             bias=False,
         )
-        self.bn1 = nn.BatchNorm2d(self.branch_channels * config.scale)
+        self.bn1: nn.BatchNorm2d | nn.Identity = nn.BatchNorm2d(self.branch_channels * config.scale)
         self.convs = nn.ModuleList(
             nn.Conv2d(
                 self.branch_channels,
@@ -122,7 +123,7 @@ class ERes2NetV2Block(nn.Module):
         fusion_count = config.scale - 1 if uses_fusion else 0
         self.fuse_models = nn.ModuleList(AttentionalFeatureFusion(self.branch_channels) for _ in range(fusion_count))
         self.conv3 = nn.Conv2d(self.branch_channels * config.scale, out_channels, kernel_size=1, bias=False)
-        self.bn3 = nn.BatchNorm2d(out_channels)
+        self.bn3: nn.BatchNorm2d | nn.Identity = nn.BatchNorm2d(out_channels)
         if stride != 1 or in_channels != out_channels:
             self.shortcut = nn.Sequential(
                 nn.Conv2d(in_channels, out_channels, kernel_size=1, stride=stride, bias=False),
@@ -161,7 +162,7 @@ class ERes2NetV2(nn.Module):
         self.graphs: list[SpeakerGraph] = []
         channels = config.stem_channels
         self.conv1 = nn.Conv2d(1, channels, kernel_size=3, padding=1, bias=False)
-        self.bn1 = nn.BatchNorm2d(channels)
+        self.bn1: nn.BatchNorm2d | nn.Identity = nn.BatchNorm2d(channels)
         in_channels = channels
         stages = []
         for stage_index, block_count in enumerate(config.blocks_per_stage):
@@ -202,9 +203,11 @@ class ERes2NetV2(nn.Module):
     @torch.no_grad()
     def fold_batch_norms(self) -> None:
         """Folds every BatchNorm into its convolution in float32, so each pair runs as one kernel."""
+        assert isinstance(self.bn1, nn.BatchNorm2d)
         self.bn1 = fold_batch_norm(self.conv1, self.bn1)
         for module in list(self.modules()):
             if isinstance(module, ERes2NetV2Block):
+                assert isinstance(module.bn1, nn.BatchNorm2d) and isinstance(module.bn3, nn.BatchNorm2d)
                 module.bn1 = fold_batch_norm(module.conv1, module.bn1)
                 for index, convolution in enumerate(module.convs):
                     module.bns[index] = fold_batch_norm(convolution, module.bns[index])
@@ -243,7 +246,7 @@ class ERes2NetV2(nn.Module):
         return fused.flatten(start_dim=1, end_dim=2)
 
     @torch.no_grad()
-    def capture_graphs(self, stream: torch.cuda.Stream, pool: tuple[int, int]) -> None:
+    def capture_graphs(self, stream: torch.cuda.Stream, pool: torch.cuda._POOL_HANDLE) -> None:
         """Record single-reference graphs on the frontend's serial stream."""
         self.graphs.clear()
         with torch.cuda.stream(stream):

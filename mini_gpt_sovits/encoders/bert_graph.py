@@ -11,6 +11,7 @@ import torch.nn.functional as F
 from tokenizers import Tokenizer
 from torch.nn.attention.varlen import varlen_attn
 from transformers import BertModel
+from transformers.models.bert.modeling_bert import BertLayer
 lazy import triton
 lazy from flash_attn_interface import flash_attn_varlen_func
 
@@ -151,6 +152,7 @@ class FastBertEncoder:
         config = model.config
         embeddings = model.embeddings
         self.device = embeddings.word_embeddings.weight.device
+        assert config.pad_token_id is not None
         self.pad_token_id: int = config.pad_token_id
         self.hidden_size: int = config.hidden_size
         self.norm_block_size: int = triton.next_power_of_2(self.hidden_size)
@@ -165,6 +167,7 @@ class FastBertEncoder:
         self.use_fa3 = current_platform.supports_paged_fa3(self.device)
         self.layers: list[FusedBertLayer] = []
         for layer in model.encoder.layer:
+            assert isinstance(layer, BertLayer)
             self_attention = layer.attention.self
             qkv_weight = torch.cat(
                 (
@@ -252,7 +255,7 @@ class FastBertEncoder:
                     num_splits=1 if valid_sequence_lengths is not None else 0,
                 ).view(token_count, self.hidden_size)
             elif valid_sequence_lengths is None:
-                attended = varlen_attn(
+                attended = varlen_attn(  # type: ignore[union-attr]
                     query,
                     key,
                     value,
@@ -262,7 +265,7 @@ class FastBertEncoder:
                     max_sequence_length,
                 ).view(token_count, self.hidden_size)
             else:
-                attended = varlen_attn(
+                attended = varlen_attn(  # type: ignore[union-attr]
                     query,
                     key,
                     value,
@@ -302,7 +305,7 @@ class FastBertEncoder:
         return hidden_states
 
     @torch.no_grad()
-    def capture_graphs(self, stream: torch.cuda.Stream, pool: tuple[int, int]) -> None:
+    def capture_graphs(self, stream: torch.cuda.Stream, pool: torch.cuda._POOL_HANDLE) -> None:
         """Capture fixed-width varlen graphs for small and medium frontend batches."""
         captured: list[PackedBertGraph] = []
         with torch.cuda.stream(stream):
@@ -373,12 +376,12 @@ class FastBertEncoder:
             )
             packed_graph.valid_token_lengths.copy_(host_lengths, non_blocking=True)
             packed_graph.graph.replay()
-            row_offsets = [row * GRAPH_CONTEXT_TOKENS for row in range(row_count)]
+            row_offsets: list[int] = [row * GRAPH_CONTEXT_TOKENS for row in range(row_count)]
             return packed_graph.hidden_states, row_offsets
 
         flat_token_ids: list[int] = []
         flat_position_ids: list[int] = []
-        row_offsets: list[int] = []
+        row_offsets = []
         cumulative_lengths: list[int] = [0]
         running_offset = 0
         for row in token_id_rows:
@@ -400,7 +403,7 @@ class FastBertEncoder:
 
 @torch.no_grad()
 @CUDNN_ATTENTION_OFF
-def capture_bert_graphs(model: BertModel, stream: torch.cuda.Stream, pool: tuple[int, int]) -> list[BertGraph]:
+def capture_bert_graphs(model: BertModel, stream: torch.cuda.Stream, pool: torch.cuda._POOL_HANDLE) -> list[BertGraph]:
     """Capture independent text rows on the frontend's serving stream."""
     graphs = []
     with torch.cuda.stream(stream):

@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from transformers import PretrainedConfig
 
 
@@ -32,7 +34,7 @@ class GPTSoVITSConfig(PretrainedConfig):
         eos_token_id: int = 1024,
         max_position_embeddings: int = 4096,
         max_semantic_tokens: int = MAX_SEMANTIC_TOKENS,
-        **kwargs: object,
+        **kwargs: Any,
     ) -> None:
         self.hidden_size = hidden_size
         self.num_attention_heads = num_attention_heads
