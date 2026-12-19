@@ -2,6 +2,8 @@
 
 A small, fast inference server for [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) on NVIDIA GPUs, for Linux and Windows, and on Apple Silicon Macs. On NVIDIA it runs the whole model in one process: the text frontend, BERT and the reference encoders, a continuous-batching text-to-semantic decoder with CUDA graphs and Triton kernels, and the SoVITS vocoder, each on its own CUDA stream. On macOS the same server is a C++ program on [MLX](https://github.com/ml-explore/mlx), with no Python at run time.
 
+It is ported from the GPT-SoVITS support in [SGLang-Omni](https://github.com/sgl-project/sglang-omni), without SGLang: the PyTorch model and engine from [#5263](https://github.com/sgl-project/sglang-omni/pull/5263), the NVIDIA overlap and batching from [#5409](https://github.com/sgl-project/sglang-omni/pull/5409), and the MLX runtime from [#5343](https://github.com/sgl-project/sglang-omni/pull/5343).
+
 Supported checkpoints, converted to safetensors:
 
 | Model | Sample rate |
