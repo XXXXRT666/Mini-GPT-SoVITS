@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import gc
 import json
 import logging
 import struct
@@ -115,8 +116,11 @@ def create_app(pipeline: Pipeline) -> FastAPI:
                 break
             else:
                 pass
+        # note (XXXXRT666): the models, graphs and compiled code are long-lived; freezing them keeps the cyclic collector off them while requests run.
+        gc.collect()
+        gc.freeze()
         ready.set()
-        logger.info("Mini-GPT-SoVITS is ready")
+        logger.info("Mini-GPT-SoVITS is ready (%d objects frozen)", gc.get_freeze_count())
 
     @app.on_event("startup")
     async def startup() -> None:
