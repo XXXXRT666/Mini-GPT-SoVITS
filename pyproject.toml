@@ -89,3 +89,18 @@ pretty = true
 disallow_untyped_defs = false
 ignore_missing_imports = true
 check_untyped_defs = true
+# note (XXXXRT666): mypy cannot type Triton kernels or their launches. Skip the *_triton.py modules; their kernels are Any to callers.
+exclude = ['_triton\.py$']
+
+[[tool.mypy.overrides]]
+module = [
+    "mini_gpt_sovits.encoders.bert_graph_triton",
+    "mini_gpt_sovits.sovits.waveform_triton",
+    "mini_gpt_sovits.sovits_v5.block_cache_triton",
+    "mini_gpt_sovits.sovits_v5.dit_triton",
+    "mini_gpt_sovits.t2s.decode_triton",
+    "mini_gpt_sovits.t2s.murmur_hash_triton",
+    "mini_gpt_sovits.t2s.top_k_triton",
+]
+follow_imports = "skip"
+ignore_errors = true
