@@ -58,6 +58,15 @@ curl -s http://127.0.0.1:8000/v1/audio/speech -H 'Content-Type: application/json
 
 On macOS the server runs one request at a time and queues two more (`--max-queued-requests`); the rest get 503. `ref_audio` may name a file only inside `--allowed-local-media-path`. `--semantic-bits 16` keeps the text-to-semantic model in float16 instead of 6 bits, and `--native-server` or `MINI_GPT_SOVITS_NATIVE_SERVER` points at a runtime built elsewhere.
 
+## Your own weights
+
+```bash
+mini-gpt-sovits convert --gpt GPT_weights_v2ProPlus/my-voice-e15.ckpt --sovits SoVITS_weights_v2ProPlus/my-voice_e8_s200.pth --output my-voice
+mini-gpt-sovits --model my-voice
+```
+
+`convert` reads what the original project's training writes: a text-to-semantic `.ckpt`, a SoVITS `.pth`, or both, and the one you leave out comes from the released model. A fine-tuned `.pth` names its version (v2Pro, v2ProPlus, v5dev or v5turbo); for a released or older file pass `--version`. V5 LoRA fine-tunes are merged into the released V5 weights. Everything else (BERT, HuBERT, G2PW, the frontend tables, speaker verification or the V5 vocoder) is hard-linked or copied from the released model, so the directory is complete (0.6 GB for v2Pro and v2ProPlus, 0.9 GB for V5 when copied) and loads on every platform. Files are read without running pickled code, and a file of a different architecture than the released model is refused. Conversion runs on the CPU; on macOS install PyTorch for it with `pip install -e .[convert]`.
+
 ## Notes
 
 - `--torch-compile` compiles the decoder's last LayerNorm and the top-p sampler with torch.compile. On an H100 it sped up top-p requests by 2-9% and default sampling by under 3%, and adds 4-6 s to startup, so it is off by default.

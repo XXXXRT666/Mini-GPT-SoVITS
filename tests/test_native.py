@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from mini_gpt_sovits import cli, native
+from mini_gpt_sovits import cli, convert, native
 
 
 def test_only_given_flags_reach_the_server(tmp_path):
@@ -65,3 +65,10 @@ def test_macos_serves_with_the_native_runtime(monkeypatch):
     monkeypatch.setattr(native, "main", calls.append)
     cli.main(["--model", "m"])
     assert calls == [["--model", "m"]]
+
+
+def test_convert_is_a_subcommand(monkeypatch):
+    calls: list[list[str]] = []
+    monkeypatch.setattr(convert, "main", calls.append)
+    cli.main(["convert", "--sovits", "voice.pth", "--output", "voice"])
+    assert calls == [["--sovits", "voice.pth", "--output", "voice"]]

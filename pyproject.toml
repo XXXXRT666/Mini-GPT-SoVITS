@@ -33,6 +33,8 @@ dependencies = [
 # note (XXXXRT666): flash-attn-3 is only on PyTorch's index; the floor keeps PyPI's 0.0.0 placeholder out.
 fa3 = ["flash-attn-3>=3.0.1; sys_platform == 'linux'"]
 test = ["pytest"]
+# note (XXXXRT666): mini-gpt-sovits convert reads PyTorch files, and macOS installs no PyTorch otherwise.
+convert = ["torch; sys_platform == 'darwin'", "safetensors; sys_platform == 'darwin'"]
 
 [project.scripts]
 mini-gpt-sovits = "mini_gpt_sovits.cli:main"
