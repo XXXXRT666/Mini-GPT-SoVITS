@@ -11,7 +11,6 @@ license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.15"
 dependencies = [
-    # note (XXXXRT666): macOS serves with the MLX runtime of native/, which needs only the Hub client here.
     "huggingface-hub",
     "torch>=2.15; sys_platform != 'darwin'",
     "torchaudio>=2.11; sys_platform != 'darwin'",
@@ -22,7 +21,6 @@ dependencies = [
     "tokenizers; sys_platform != 'darwin'",
     "safetensors; sys_platform != 'darwin'",
     "numpy; sys_platform != 'darwin'",
-    # note (XXXXRT666): the segmenter and pinyin dictionaries ship inside these packages, so their versions are pinned.
     "jieba_fast==0.53; sys_platform != 'darwin'",
     "pypinyin==0.55.0; sys_platform != 'darwin'",
     "opencc==1.4.2; sys_platform != 'darwin'",
