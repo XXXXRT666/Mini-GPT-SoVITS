@@ -12,7 +12,7 @@ license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.15"
 dependencies = [
     "huggingface-hub",
-    "torch>=2.15; sys_platform != 'darwin'",
+    "torch>=2.16; sys_platform != 'darwin'",
     "torchaudio>=2.11; sys_platform != 'darwin'",
     "torchcodec; sys_platform != 'darwin'",
     "triton>=3.9; sys_platform == 'linux'",
@@ -34,7 +34,7 @@ dependencies = [
 fa3 = ["flash-attn-3>=3.0.1; sys_platform == 'linux'"]
 test = ["pytest"]
 # note (XXXXRT666): mini-gpt-sovits convert reads PyTorch files, and macOS installs no PyTorch otherwise.
-convert = ["torch; sys_platform == 'darwin'", "safetensors; sys_platform == 'darwin'"]
+convert = ["torch>=2.16; sys_platform == 'darwin'", "safetensors; sys_platform == 'darwin'"]
 
 [project.scripts]
 mini-gpt-sovits = "mini_gpt_sovits.cli:main"
@@ -44,6 +44,16 @@ include = ["mini_gpt_sovits*"]
 
 [tool.setuptools.package-data]
 mini_gpt_sovits = ["webui/*.html"]
+
+# note (XXXXRT666): PyTorch builds 2.16 for Python 3.15 only against CUDA 13.2, and PyPI's Windows wheel is CPU-only, so uv takes torch and flash-attn-3 from the cu132 index on Linux and Windows. torchaudio stays on PyPI, whose wheel fits any torch and also covers Linux ARM.
+[tool.uv.sources]
+torch = { index = "pytorch-cu132", marker = "sys_platform != 'darwin'" }
+flash-attn-3 = { index = "pytorch-cu132" }
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

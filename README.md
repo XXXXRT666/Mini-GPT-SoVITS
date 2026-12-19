@@ -17,18 +17,24 @@ Python 3.15 or newer: the package defers optional imports with `lazy import` (PE
 
 ### Linux and Windows
 
-Install a CUDA build of PyTorch first ([pytorch.org](https://pytorch.org/get-started/locally/)) and the FFmpeg shared libraries, which torchaudio reads audio through ([TorchCodec](https://github.com/pytorch/torchcodec#installing-torchcodec): `apt install ffmpeg`, or `conda install -c conda-forge ffmpeg` on Linux and Windows). Then:
+Install the FFmpeg shared libraries, which torchaudio reads audio through ([TorchCodec](https://github.com/pytorch/torchcodec#installing-torchcodec): `apt install ffmpeg`, or `conda install -c conda-forge ffmpeg` on Linux and Windows). Then, with [uv](https://docs.astral.sh/uv/):
 
 ```bash
-pip install -e .
+uv pip install -e .
+```
+
+PyTorch 2.16, the oldest version supported, is built for Python 3.15 only against CUDA 13.2, so the package installs that build: uv takes `torch` from PyTorch's `cu132` index on Linux and Windows (`[tool.uv.sources]` in `pyproject.toml`). The NVIDIA driver must support CUDA 13.2. pip does not read that setting, so pass the index yourself; on Windows PyPI's PyTorch wheel is CPU-only:
+
+```bash
+pip install -e . --extra-index-url https://download.pytorch.org/whl/cu132
 ```
 
 `jieba_fast` and `opencc` build from source, so Windows needs the Microsoft C++ Build Tools and CMake.
 
-On Linux with an SM80 or SM90 GPU, the `fa3` extra adds FlashAttention-3 for BERT and the V5 flow model. It installs PyTorch's flash-attn-3 wheel, which is only on PyTorch's index; use the index of your PyTorch build's CUDA version: `cu132` for the PyTorch wheels on PyPI, `cu126`, `cu128` or `cu129` for CUDA 12 builds.
+On Linux with an SM80 or SM90 GPU, the `fa3` extra adds FlashAttention-3 for BERT and the V5 flow model. It installs PyTorch's flash-attn-3 wheel from the same index:
 
 ```bash
-pip install -e .[fa3] --extra-index-url https://download.pytorch.org/whl/cu132
+uv pip install -e .[fa3]
 ```
 
 ### macOS (Apple Silicon)
