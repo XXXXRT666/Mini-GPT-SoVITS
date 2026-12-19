@@ -39,6 +39,5 @@ curl -s http://127.0.0.1:8000/v1/audio/speech -H 'Content-Type: application/json
 
 ## Notes
 
-- Requests with `top_p` below 1 decode one step at a time outside the captured multi-step graphs, about ten times slower than the default sampling.
 - If Triton fails to compile on your machine, set `MINI_GPT_SOVITS_DISABLE_TRITON=1` to run the plain PyTorch paths. They are several times slower.
 - `pip install -e .[test]` and `pytest` run the CPU unit tests.
