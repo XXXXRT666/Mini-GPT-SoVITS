@@ -9,15 +9,15 @@ description = "Fast GPT-SoVITS inference server for NVIDIA GPUs on Linux and Win
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
-requires-python = ">=3.10"
+requires-python = ">=3.15"
 dependencies = [
     # note (XXXXRT666): macOS serves with the MLX runtime of native/, which needs only the Hub client here.
     "huggingface-hub",
-    "torch>=2.9; sys_platform != 'darwin'",
-    "torchaudio>=2.9; sys_platform != 'darwin'",
+    "torch>=2.15; sys_platform != 'darwin'",
+    "torchaudio>=2.11; sys_platform != 'darwin'",
     "torchcodec; sys_platform != 'darwin'",
-    "triton>=3.4; sys_platform == 'linux'",
-    "triton-windows>=3.4; sys_platform == 'win32'",
+    "triton>=3.9; sys_platform == 'linux'",
+    "triton-windows>=3.9; sys_platform == 'win32'",
     "transformers>=5.0; sys_platform != 'darwin'",
     "tokenizers; sys_platform != 'darwin'",
     "safetensors; sys_platform != 'darwin'",

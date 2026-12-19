@@ -32,7 +32,7 @@ fi
 mlx_prefix="$work/mlx/$mlx_commit-$mlx_patch_set-macos$deployment_target"
 
 mkdir -p "$work"
-uv venv -q -p 3.12 --allow-existing "$work/venv"
+uv venv -q -p 3.15 --allow-existing "$work/venv"
 VIRTUAL_ENV="$work/venv" uv pip install -q --python-platform aarch64-apple-darwin \
   -r "$native_dir/scripts/build-tools.lock"
 export PATH="$work/venv/bin:$PATH"

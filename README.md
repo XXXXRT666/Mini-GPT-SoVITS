@@ -13,6 +13,8 @@ Supported checkpoints, converted to safetensors:
 
 ## Install
 
+Python 3.15 or newer: the package defers optional imports with `lazy import` (PEP 810).
+
 ### Linux and Windows
 
 Install a CUDA build of PyTorch first ([pytorch.org](https://pytorch.org/get-started/locally/)) and the FFmpeg shared libraries, which torchaudio reads audio through ([TorchCodec](https://github.com/pytorch/torchcodec#installing-torchcodec): `apt install ffmpeg`, or `conda install -c conda-forge ffmpeg` on Linux and Windows). Then:
@@ -21,7 +23,7 @@ Install a CUDA build of PyTorch first ([pytorch.org](https://pytorch.org/get-sta
 pip install -e .
 ```
 
-`jieba_fast` builds from source, so Windows needs the Microsoft C++ Build Tools.
+`jieba_fast` and `opencc` build from source, so Windows needs the Microsoft C++ Build Tools and CMake.
 
 On Linux with an SM80 or SM90 GPU, `pip install -e .[fa3]` adds FlashAttention-3 for BERT and the V5 flow model.
 
