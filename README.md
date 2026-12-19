@@ -2,13 +2,13 @@
 
 English | [简体中文](README_zh.md)
 
-A small, fast inference server for [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) on NVIDIA GPUs, for Linux and Windows, and on Apple Silicon Macs. On NVIDIA it is pure Python; on macOS the same server is a C++ program on [MLX](https://github.com/ml-explore/mlx), with no Python at run time.
+Mini-GPT-SoVITS is a lightweight, high-performance inference server for [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) on NVIDIA GPUs (Linux and Windows) and Apple Silicon Macs. On NVIDIA GPUs it is implemented in pure Python; on macOS it is a C++ program built on [MLX](https://github.com/ml-explore/mlx) that needs no Python at run time.
 
-On one H100, against the original GPT-SoVITS, it serves **51–127×** the throughput at 128 concurrent requests. A single request is **14–19×** faster for one sentence and **11–76×** faster for a 1,000- or 10,000-character document. A 10,000-character Chinese document, about 29 minutes of audio, takes **1.8–9.8 s**, an RTF of **0.001–0.006**. See [Benchmark](#benchmark).
+On a single H100, compared with the original GPT-SoVITS, it delivers **51–127×** the throughput at 128 concurrent requests. A single request is **14–19×** as fast for one sentence and **11–76×** as fast for a 1,000- or 10,000-character document. Synthesizing a 10,000-character Chinese document (about 29 minutes of audio) takes only **1.8–9.8 s**, an RTF of **0.001–0.006**. See [Benchmark](#benchmark).
 
-It is ported from the GPT-SoVITS support in [SGLang-Omni](https://github.com/sgl-project/sglang-omni), without SGLang: the PyTorch model and engine from [#5263](https://github.com/sgl-project/sglang-omni/pull/5263), the NVIDIA overlap and batching from [#5409](https://github.com/sgl-project/sglang-omni/pull/5409), and the MLX runtime from [#5343](https://github.com/sgl-project/sglang-omni/pull/5343).
+The project is ported from the GPT-SoVITS support in [SGLang-Omni](https://github.com/sgl-project/sglang-omni), with the SGLang dependency removed: the PyTorch model and engine come from [#5263](https://github.com/sgl-project/sglang-omni/pull/5263), the NVIDIA compute overlap and batching from [#5409](https://github.com/sgl-project/sglang-omni/pull/5409), and the MLX runtime from [#5343](https://github.com/sgl-project/sglang-omni/pull/5343).
 
-Supported checkpoints, converted to safetensors:
+Supported models, with weights converted to safetensors:
 
 | Model | Sample rate |
 | --- | --- |
@@ -19,25 +19,25 @@ Supported checkpoints, converted to safetensors:
 
 ## Install
 
-Python 3.15 or newer: the package defers optional imports with `lazy import` (PEP 810).
+Requires Python 3.15 or later: the project uses the `lazy import` statement of PEP 810 to defer optional dependencies.
 
 ### Linux and Windows
 
-Install the FFmpeg shared libraries, which torchaudio reads audio through [TorchCodec](https://github.com/pytorch/torchcodec#installing-torchcodec): `apt install ffmpeg`, `conda install -c conda-forge ffmpeg`, or the FFmpeg 9 shared build for [Windows](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-gpl-shared-9.1.zip) (add its `bin` folder to `PATH`) or [Linux](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-linux64-gpl-shared-9.1.tar.xz) (add its `lib` folder to `LD_LIBRARY_PATH`). Then, with [uv](https://docs.astral.sh/uv/):
+First install the FFmpeg shared libraries with `apt install ffmpeg` or `conda install -c conda-forge ffmpeg`, or download the FFmpeg 9 shared build for [Windows](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-gpl-shared-9.1.zip) (add its `bin` directory to `PATH`) or [Linux](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-linux64-gpl-shared-9.1.tar.xz) (add its `lib` directory to `LD_LIBRARY_PATH`). Then install the project with [uv](https://docs.astral.sh/uv/):
 
 ```bash
 uv pip install -e .
 ```
 
-uv installs PyTorch's CUDA 13.2 build, which needs an NVIDIA driver for CUDA 13.0 or newer. With pip, add PyTorch's index:
+uv installs the CUDA 13.2 build of PyTorch, which requires an NVIDIA driver that supports CUDA 13.0 or later. When installing with pip, specify the PyTorch package index:
 
 ```bash
 pip install -e . --extra-index-url https://download.pytorch.org/whl/cu132
 ```
 
-`jieba_fast` and `opencc` build from source, so Windows needs the Microsoft C++ Build Tools and CMake.
+`jieba_fast` and `opencc` are compiled from source, so Windows requires the Microsoft C++ Build Tools and CMake.
 
-On Linux with an SM80 or SM90 GPU, the `fa3` extra adds FlashAttention-3 for BERT and the V5 flow model. It installs PyTorch's flash-attn-3 wheel from the same index:
+On Linux with an SM80 or SM90 GPU, the `fa3` extra enables FlashAttention-3 for BERT and the V5 flow model. It installs the flash-attn-3 wheel published by PyTorch from the same index:
 
 ```bash
 uv pip install -e .[fa3]
@@ -45,14 +45,14 @@ uv pip install -e .[fa3]
 
 ### macOS (Apple Silicon)
 
-Install Xcode with its Metal compiler (`xcodebuild -downloadComponent MetalToolchain`), [uv](https://docs.astral.sh/uv/) and git, then build the MLX runtime and install the launcher:
+First install Xcode with the Metal compiler (`xcodebuild -downloadComponent MetalToolchain`), [uv](https://docs.astral.sh/uv/) and git, then build the MLX runtime and install the launcher:
 
 ```bash
 ./native/build.sh
 pip install -e .
 ```
 
-`native/build.sh` builds a pinned MLX with the patches in `native/scripts/mlx-patches`, then `gpt_sovits_server` and the Chinese dictionaries, into `native/out`; the first build takes several minutes. On macOS `pip install` brings only the Hugging Face client, which downloads the models.
+`native/build.sh` first builds a pinned version of MLX with the patches in `native/scripts/mlx-patches` applied, then builds `gpt_sovits_server` and the Chinese dictionaries into `native/out`. The first build takes several minutes. On macOS, `pip install` installs only the Hugging Face client used to download models.
 
 ## Serve
 
@@ -66,9 +66,9 @@ curl -s http://127.0.0.1:8000/v1/audio/speech -H 'Content-Type: application/json
   -o out.wav
 ```
 
-`ref_audio` is a path on the server or a base64 `data:` URI, 3-10 seconds long. Set `"stream": true` to receive the audio as each sentence is ready: a WAV header of unknown length and then 16-bit PCM, raw PCM with `"response_format": "pcm"`, or server-sent events with `"stream_format": "sse"`. The response's `x-speech-id` header names the request; a stream's outcome (finish reason and token counts, or its error) stays at `GET /v1/audio/speech/{id}` for ten minutes.
+`ref_audio` is a file path on the server or a base64 `data:` URI, 3–10 seconds long. With `"stream": true`, audio is returned as each sentence completes: by default a WAV header without a length followed by 16-bit PCM, raw PCM with `"response_format": "pcm"`, or server-sent events with `"stream_format": "sse"`. The `x-speech-id` response header carries the request ID; the outcome of a streamed request (finish reason and token counts, or the error) is available at `GET /v1/audio/speech/{id}` for ten minutes.
 
-On macOS the server runs one request at a time and queues two more (`--max-queued-requests`); the rest get 503. `ref_audio` may name a file only inside `--allowed-local-media-path`. `--semantic-bits 16` keeps the text-to-semantic model in float16 instead of 6 bits, and `--native-server` or `MINI_GPT_SOVITS_NATIVE_SERVER` points at a runtime built elsewhere.
+On macOS the server processes one request at a time and queues up to two more (`--max-queued-requests`); further requests receive 503. `ref_audio` may refer only to files under `--allowed-local-media-path`. `--semantic-bits 16` runs the text-to-semantic model in float16 instead of 6-bit quantization, and `--native-server` or the `MINI_GPT_SOVITS_NATIVE_SERVER` environment variable selects a runtime built elsewhere.
 
 ## Web page
 
@@ -76,20 +76,20 @@ On macOS the server runs one request at a time and queues two more (`--max-queue
 mini-gpt-sovits --model XXXXRT/GPT-SoVITS-v2ProPlus --port 8000 --webui
 ```
 
-`--webui` serves a page at `http://127.0.0.1:8000/`, on Linux, Windows and macOS alike. Upload or record a 3-10 second reference, type its transcript and the text to speak, and the audio plays as it streams in; each result keeps its timing and a WAV download. The page talks only to the server that serves it and keeps its settings in the browser.
+With `--webui`, the server provides a web interface at `http://127.0.0.1:8000/`, identical on Linux, Windows and macOS. Upload or record a 3–10 second reference and enter its transcript and the text to synthesize; the audio plays while it is generated. Each result records its timing and can be downloaded as WAV. The page communicates only with the server that provides it and stores its settings in the browser.
 
-## Your own weights
+## Custom weights
 
 ```bash
 mini-gpt-sovits convert --gpt GPT_weights_v2ProPlus/my-voice-e15.ckpt --sovits SoVITS_weights_v2ProPlus/my-voice_e8_s200.pth --output my-voice
 mini-gpt-sovits --model my-voice
 ```
 
-`convert` reads what the original project's training writes: a text-to-semantic `.ckpt`, a SoVITS `.pth`, or both, and the one you leave out comes from the released model. A fine-tuned `.pth` names its version (v2Pro, v2ProPlus, v5dev or v5turbo); for a released or older file pass `--version`. V5 LoRA fine-tunes are merged into the released V5 weights. Everything else (BERT, HuBERT, G2PW, the frontend tables, speaker verification or the V5 vocoder) is hard-linked or copied from the released model, so the directory is complete and loads on every platform: about 1.7 GB when copied, and little more than the converted weights when it sits on the same disk as the Hugging Face cache. Files are read without running pickled code, and a file of a different architecture than the released model is refused. Conversion runs on the CPU; on macOS install PyTorch for it with `pip install -e .[convert]`.
+`convert` reads the files produced by the original GPT-SoVITS training: a text-to-semantic `.ckpt`, a SoVITS `.pth`, or both; a component that is not provided is taken from the released model. A fine-tuned `.pth` records its version (v2Pro, v2ProPlus, v5dev or v5turbo); for a released or older file, specify it with `--version`. V5 LoRA fine-tunes are merged into the released V5 weights. The remaining components (BERT, HuBERT, G2PW, the frontend tables, the speaker verification model and the V5 vocoder) are hard-linked or copied from the released model, so the converted directory is complete and loads directly on every platform. A copied directory takes about 1.7 GB; on the same disk as the Hugging Face cache, it takes little more than the converted weights. Files are read without executing pickled code, and files whose architecture differs from the released model are rejected. Conversion runs on the CPU; on macOS, first install PyTorch with `pip install -e .[convert]`.
 
 ## Benchmark
 
-One H100 80GB. C is the number of concurrent requests, each on its own connection. sglang-omni and Mini send 48, 96, 192 and 1,024 WAV requests at C1, C8, C32 and C128, the original 24, 48, 96 and 384.
+Tested on a single H100 80GB. C is the number of concurrent requests, each on its own connection. sglang-omni and Mini receive 48, 96, 192 and 1,024 WAV requests at C1, C8, C32 and C128; the original receives 24, 48, 96 and 384.
 
 ### Concurrent throughput (WAV)
 
@@ -104,7 +104,7 @@ Seconds of audio generated per second, original → sglang-omni → Mini. The la
 
 ### Single-request streaming (PCM16)
 
-Median of repeated runs, original → sglang-omni → Mini. TTFB is the time from sending the request to the first audio chunk. The short prompt is one sentence; 1k and 10k are 1,000- and 10,000-character Chinese documents. The last column is how many times faster Mini finishes the 1k and 10k documents than the original.
+Median of repeated runs, original → sglang-omni → Mini. TTFB is the time from sending the request to receiving the first audio chunk. The short prompt is a single sentence; 1k and 10k are Chinese documents of 1,000 and 10,000 characters. The last column is Mini's speed in completing the 1k and 10k documents as a multiple of the original's.
 
 | Model | Short TTFB ms | 1k TTFB ms | 1k total s | 10k TTFB ms | 10k total s | Mini vs original (1k / 10k total) |
 |:---|---:|---:|---:|---:|---:|---:|
@@ -115,7 +115,7 @@ Median of repeated runs, original → sglang-omni → Mini. TTFB is the time fro
 
 ### Startup time and memory
 
-Original → sglang-omni → Mini. Startup time runs from process start until the server accepts requests; peak memory is the most GPU memory in use during the whole run.
+Original → sglang-omni → Mini. Startup time runs from process start until the server accepts requests; peak memory is the maximum GPU memory in use during the whole run.
 
 | Model | Startup s | Peak memory MiB |
 |:---|---:|---:|
@@ -147,6 +147,6 @@ End to end:
 
 ## Notes
 
-- `--torch-compile` compiles the decoder's last LayerNorm and the top-p sampler with torch.compile. On an H100 it sped up top-p requests by 2-9% and default sampling by under 3%, and adds 4-6 s to startup, so it is off by default.
-- If Triton fails to compile on your machine, set `MINI_GPT_SOVITS_DISABLE_TRITON=1` to run the plain PyTorch paths. They are several times slower.
-- `pip install -e .[test]` and `pytest` run the CPU unit tests; on macOS only those of the launcher.
+- `--torch-compile` compiles the decoder's final LayerNorm and the top-p sampler with torch.compile. On an H100 it speeds up top-p requests by 2–9% and default sampling by less than 3%, but adds 4–6 s to startup, so it is disabled by default.
+- If Triton fails to compile, set `MINI_GPT_SOVITS_DISABLE_TRITON=1` to use the pure PyTorch implementation, which is several times slower.
+- After `pip install -e .[test]`, `pytest` runs the CPU unit tests; on macOS it runs only the launcher tests.
