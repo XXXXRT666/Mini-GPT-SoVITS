@@ -135,7 +135,7 @@ const STRINGS = {
     text: "要合成的文本", language: "语言", chinese: "中文（夹英文）", english: "英文", auto: "自动",
     speed: "语速", seed: "随机种子", random: "随机", more: "更多参数", default: "默认", split: "按句切分",
     generate: "生成", stop: "停止", stream: "流式播放", shortcut: "Ctrl/⌘ + Enter 生成", result: "结果",
-    first: "首包", total: "总耗时", audio: "音频", rtf: "实时率", download: "下载 WAV",
+    first: "TTFT", total: "总耗时", audio: "音频", rtf: "RTF", download: "下载 WAV",
     needRef: "请先上传或录制参考音频。", needRefText: "请填写参考音频的文本。", needInput: "请输入要合成的文本。",
     working: "生成中…", stopped: "已停止。", truncated: "达到长度上限，音频被截断。",
     online: "服务在线", offline: "连不上服务", micError: "无法使用麦克风：", decodeError: "无法读取这段音频：",
@@ -147,7 +147,7 @@ const STRINGS = {
     text: "Text to speak", language: "Language", chinese: "Chinese (with English)", english: "English", auto: "Auto",
     speed: "Speed", seed: "Seed", random: "random", more: "More settings", default: "default", split: "Split into sentences",
     generate: "Generate", stop: "Stop", stream: "Stream", shortcut: "Ctrl/⌘ + Enter", result: "Results",
-    first: "First audio", total: "Total", audio: "Audio", rtf: "Real-time factor", download: "Download WAV",
+    first: "TTFT", total: "Total", audio: "Audio", rtf: "RTF", download: "Download WAV",
     needRef: "Upload or record a reference first.", needRefText: "Fill in the reference transcript.", needInput: "Enter some text.",
     working: "Generating…", stopped: "Stopped.", truncated: "The length limit was reached; the audio is cut short.",
     online: "Server online", offline: "Server unreachable", micError: "The microphone is unavailable: ", decodeError: "This audio cannot be read: ",
@@ -307,7 +307,7 @@ function addResult(entry) {
   const metrics = document.createElement("div");
   metrics.className = "metrics";
   const parts = [[t("total"), (entry.total / 1000).toFixed(2) + " s"], [t("audio"), entry.seconds.toFixed(2) + " s"],
-                 [t("rtf"), (entry.seconds / (entry.total / 1000)).toFixed(1) + "×"]];
+                 [t("rtf"), String(Number((entry.total / 1000 / entry.seconds).toPrecision(2)))]];
   if (entry.first !== undefined) parts.unshift([t("first"), Math.round(entry.first) + " ms"]);
   for (const [name, value] of parts) {
     const span = document.createElement("span");
