@@ -122,6 +122,29 @@ Original → sglang-omni → Mini. Startup runs from launch to a healthy server.
 | V5turbo | 14.0 → 77.5 → 22.2 | 3,329 → 7,983 → 8,053 | 9,383 → 10,971 → 10,991 |
 | V5dev | 13.2 → 84.8 → 15.6 | 3,329 → 8,173 → 8,221 | 9,387 → 11,181 → 11,205 |
 
+### Apple Silicon Mac
+
+From sgl-project/sglang-omni#5343, whose C++ runtime this repo vendors: one M4 MacBook Air (10-core GPU, 32 GB), measured in process without HTTP.
+
+Text-to-semantic decoding, 100 steps of one sentence after a 250-token prompt, against the original's MLX decoder (the [`Accel` branch at `67b89e3`](https://github.com/XXXXRT666/GPT-SoVITS/tree/67b89e31fb8be7392cd930287348888bc9bd8092)).
+
+| Decoder | Time per step | Tokens per second |
+|:---|---:|---:|
+| Original, float16 | 4.86 ms | 206 |
+| Original, 8-bit | 3.93 ms | 254 |
+| Original, MXFP4 | 3.59 ms | 279 |
+| Mini, float16 | 2.81 ms | 356 |
+| Mini, 6-bit (default) | **1.79 ms** | **559** |
+
+Whole requests, with the reference already encoded.
+
+| Model | One 4 s sentence | First audio of a stream | 1,000 characters | Long text, times real time | Peak memory |
+|:---|---:|---:|---:|---:|---:|
+| V2 Pro | 0.26 s | 0.21 s | 6.1 s | 29× | 2.0 GiB |
+| V2 ProPlus | 0.31 s | 0.23 s | 8.7 s | 20× | 2.3 GiB |
+| V5turbo | 0.66 s | 0.50 s | 24.3 s | 7.2× | 2.4 GiB |
+| V5dev | 1.76 s | 1.47 s | 82.0 s | 2.1× | 2.4 GiB |
+
 ## Notes
 
 - `--torch-compile` compiles the decoder's last LayerNorm and the top-p sampler with torch.compile. On an H100 it sped up top-p requests by 2-9% and default sampling by under 3%, and adds 4-6 s to startup, so it is off by default.
