@@ -23,7 +23,7 @@ Install the FFmpeg shared libraries, which torchaudio reads audio through ([Torc
 uv pip install -e .
 ```
 
-PyTorch 2.16, the oldest version supported, is built for Python 3.15 only against CUDA 13.2, so the package installs that build: uv takes `torch` from PyTorch's `cu132` index on Linux and Windows (`[tool.uv.sources]` in `pyproject.toml`). The NVIDIA driver must support CUDA 13.2. pip does not read that setting, so pass the index yourself; on Windows PyPI's PyTorch wheel is CPU-only:
+uv installs PyTorch's CUDA 13.2 build, so the NVIDIA driver must support CUDA 13.2. With pip, add PyTorch's index:
 
 ```bash
 pip install -e . --extra-index-url https://download.pytorch.org/whl/cu132
