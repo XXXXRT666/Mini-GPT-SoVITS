@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-import json
 import sys
 
 import pytest
@@ -30,16 +29,11 @@ def test_a_local_directory_is_served_as_it_is(tmp_path):
     assert native.model_directory(str(tmp_path)) == tmp_path
 
 
-def test_a_hub_entry_downloads_the_components_it_pins(tmp_path, monkeypatch):
-    revision = "0" * 40
-    (tmp_path / "config.json").write_text(json.dumps({"gpt_sovits_components": {"bert": f"owner/bert@{revision}"}}))
-    monkeypatch.setattr(native, "resolve_snapshot", lambda model: tmp_path)
-    downloads = []
-    monkeypatch.setattr(
-        native, "snapshot_download", lambda repo_id, revision, allow_patterns: downloads.append((repo_id, revision))
-    )
-    assert native.model_directory("owner/entry") == tmp_path
-    assert downloads == [("owner/bert", revision)]
+def test_a_hub_entry_is_served_as_its_assembled_directory(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(native, "resolve_checkpoint", lambda model, hub: calls.append((model, hub)) or tmp_path)
+    assert native.model_directory("owner/entry", "modelscope") == tmp_path
+    assert calls == [("owner/entry", "modelscope")]
 
 
 def test_a_missing_server_points_at_the_build_script(tmp_path, monkeypatch):

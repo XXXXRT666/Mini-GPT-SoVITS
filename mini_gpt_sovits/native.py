@@ -4,14 +4,11 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 from pathlib import Path
 
-from huggingface_hub import snapshot_download
-
 from mini_gpt_sovits import webui
-from mini_gpt_sovits.checkpoint import COMPONENT_PATTERNS, resolve_snapshot
+from mini_gpt_sovits.checkpoint import add_hub_argument, resolve_checkpoint
 
 
 SERVER_ENV = "MINI_GPT_SOVITS_NATIVE_SERVER"
@@ -27,17 +24,12 @@ def native_server(explicit: str | None) -> Path:
         return server
 
 
-def model_directory(model_path: str) -> Path:
-    """A local directory as it is; a Hub entry is downloaded with the components it pins, which the server finds in the same Hub cache."""
+def model_directory(model_path: str, hub: str = "huggingface") -> Path:
+    """A local directory as it is; a Hub entry becomes a complete directory of the components it pins, which the server loads like any other."""
     if os.path.isdir(model_path):
         return Path(model_path)
     else:
-        entry = resolve_snapshot(model_path)
-    config = json.loads((entry / "config.json").read_text(encoding="utf-8"))
-    for reference in config.get("gpt_sovits_components", {}).values():
-        repo_id, _, revision = reference.partition("@")
-        snapshot_download(repo_id, revision=revision, allow_patterns=COMPONENT_PATTERNS)
-    return entry
+        return resolve_checkpoint(model_path, hub)
 
 
 def server_arguments(args: argparse.Namespace, directory: Path) -> list[str]:
@@ -74,6 +66,7 @@ def parser() -> argparse.ArgumentParser:
         required=True,
         help="a Hub repository such as XXXXRT/GPT-SoVITS-v2ProPlus, or a local checkpoint directory",
     )
+    add_hub_argument(parser)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument(
@@ -103,4 +96,4 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> None:
     args = parser().parse_args(argv)
     server = native_server(args.native_server)
-    os.execv(server, [str(server), *server_arguments(args, model_directory(args.model))])
+    os.execv(server, [str(server), *server_arguments(args, model_directory(args.model, args.hub))])

@@ -10,12 +10,14 @@ Mini-GPT-SoVITS 是一个轻量、高性能的 [GPT-SoVITS](https://github.com/R
 
 支持的模型如下，权重均已转换为 safetensors 格式：
 
-| 模型 | 采样率 |
-| --- | --- |
-| [XXXXRT/GPT-SoVITS-v2Pro](https://huggingface.co/XXXXRT/GPT-SoVITS-v2Pro) | 32 kHz |
-| [XXXXRT/GPT-SoVITS-v2ProPlus](https://huggingface.co/XXXXRT/GPT-SoVITS-v2ProPlus) | 32 kHz |
-| [XXXXRT/GPT-SoVITS-v5turbo](https://huggingface.co/XXXXRT/GPT-SoVITS-v5turbo) | 48 kHz |
-| [XXXXRT/GPT-SoVITS-v5dev](https://huggingface.co/XXXXRT/GPT-SoVITS-v5dev) | 48 kHz |
+| 模型 | 采样率 | 下载 |
+| --- | --- | --- |
+| `XXXXRT/GPT-SoVITS-v2Pro` | 32 kHz | [Hugging Face](https://huggingface.co/XXXXRT/GPT-SoVITS-v2Pro) · [ModelScope](https://modelscope.cn/models/XXXXRT/GPT-SoVITS-v2Pro) |
+| `XXXXRT/GPT-SoVITS-v2ProPlus` | 32 kHz | [Hugging Face](https://huggingface.co/XXXXRT/GPT-SoVITS-v2ProPlus) · [ModelScope](https://modelscope.cn/models/XXXXRT/GPT-SoVITS-v2ProPlus) |
+| `XXXXRT/GPT-SoVITS-v5turbo` | 48 kHz | [Hugging Face](https://huggingface.co/XXXXRT/GPT-SoVITS-v5turbo) · [ModelScope](https://modelscope.cn/models/XXXXRT/GPT-SoVITS-v5turbo) |
+| `XXXXRT/GPT-SoVITS-v5dev` | 48 kHz | [Hugging Face](https://huggingface.co/XXXXRT/GPT-SoVITS-v5dev) · [ModelScope](https://modelscope.cn/models/XXXXRT/GPT-SoVITS-v5dev) |
+
+Hugging Face 与 ModelScope 上的文件完全相同；加上 `--hub modelscope` 即从 ModelScope 下载。
 
 ## 安装
 
@@ -52,7 +54,7 @@ uv pip install -e .[fa3]
 pip install -e .
 ```
 
-`native/build.sh` 首先编译固定版本的 MLX 并应用 `native/scripts/mlx-patches` 中的补丁，然后将 `gpt_sovits_server` 与中文词典编译至 `native/out`。首次编译需要数分钟。在 macOS 上，`pip install` 仅安装用于下载模型的 Hugging Face 客户端。
+`native/build.sh` 首先编译固定版本的 MLX 并应用 `native/scripts/mlx-patches` 中的补丁，然后将 `gpt_sovits_server` 与中文词典编译至 `native/out`。首次编译需要数分钟。在 macOS 上，`pip install` 仅安装用于下载模型的 Hugging Face 与 ModelScope 客户端。
 
 ## 启动服务
 
@@ -85,7 +87,7 @@ mini-gpt-sovits convert --gpt GPT_weights_v2ProPlus/my-voice-e15.ckpt --sovits S
 mini-gpt-sovits --model my-voice
 ```
 
-`convert` 读取原版 GPT-SoVITS 训练生成的文件：文本到语义模型的 `.ckpt`、SoVITS 的 `.pth`，或二者同时提供；未提供的部分使用官方发布的模型。微调得到的 `.pth` 中记录了模型版本（v2Pro、v2ProPlus、v5dev 或 v5turbo）；官方发布的文件或较早版本的文件需通过 `--version` 指定版本。V5 的 LoRA 微调权重会合并到官方发布的 V5 权重中。其余组件（BERT、HuBERT、G2PW、前端数据表、说话人验证模型及 V5 声码器）从官方发布的模型硬链接或复制，因此转换得到的目录是完整的，可在所有平台上直接加载。以复制方式生成的目录约占 1.7 GB；与 Hugging Face 缓存位于同一磁盘时，占用空间仅略大于转换后的权重。读取文件时不会执行其中的 pickle 代码，与官方模型结构不一致的文件将被拒绝。转换在 CPU 上完成；在 macOS 上需先通过 `pip install -e .[convert]` 安装 PyTorch。
+`convert` 读取原版 GPT-SoVITS 训练生成的文件：文本到语义模型的 `.ckpt`、SoVITS 的 `.pth`，或二者同时提供；未提供的部分使用官方发布的模型。微调得到的 `.pth` 中记录了模型版本（v2Pro、v2ProPlus、v5dev 或 v5turbo）；官方发布的文件或较早版本的文件需通过 `--version` 指定版本。V5 的 LoRA 微调权重会合并到官方发布的 V5 权重中。其余组件（BERT、HuBERT、G2PW、前端数据表、说话人验证模型及 V5 声码器）从官方发布的模型硬链接或复制，因此转换得到的目录是完整的，可在所有平台上直接加载。以复制方式生成的目录约占 1.7 GB；与下载缓存位于同一磁盘时，占用空间仅略大于转换后的权重。读取文件时不会执行其中的 pickle 代码，与官方模型结构不一致的文件将被拒绝。转换在 CPU 上完成；在 macOS 上需先通过 `pip install -e .[convert]` 安装 PyTorch。
 
 ## 性能测试
 

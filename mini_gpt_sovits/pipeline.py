@@ -73,7 +73,7 @@ class FrontendWork:
 class Pipeline:
     """Load every model of a GPT-SoVITS checkpoint and serve speech requests; submit is thread-safe."""
 
-    def __init__(self, model_path: str, options: PipelineOptions | None = None) -> None:
+    def __init__(self, model_path: str, options: PipelineOptions | None = None, hub: str = "huggingface") -> None:
         options = options or PipelineOptions()
         self.options = options
         device = torch.device(options.device)
@@ -83,7 +83,7 @@ class Pipeline:
             pass
         self.device = device
         dtype = DTYPES[options.dtype]
-        checkpoint = resolve_checkpoint(model_path)
+        checkpoint = resolve_checkpoint(model_path, hub)
         self.checkpoint = checkpoint
         sovits_config = load_sovits_config(checkpoint)
         self.sovits_version = sovits_config.version

@@ -10,12 +10,14 @@ The project is ported from the GPT-SoVITS support in [SGLang-Omni](https://githu
 
 Supported models, with weights converted to safetensors:
 
-| Model | Sample rate |
-| --- | --- |
-| [XXXXRT/GPT-SoVITS-v2Pro](https://huggingface.co/XXXXRT/GPT-SoVITS-v2Pro) | 32 kHz |
-| [XXXXRT/GPT-SoVITS-v2ProPlus](https://huggingface.co/XXXXRT/GPT-SoVITS-v2ProPlus) | 32 kHz |
-| [XXXXRT/GPT-SoVITS-v5turbo](https://huggingface.co/XXXXRT/GPT-SoVITS-v5turbo) | 48 kHz |
-| [XXXXRT/GPT-SoVITS-v5dev](https://huggingface.co/XXXXRT/GPT-SoVITS-v5dev) | 48 kHz |
+| Model | Sample rate | Download |
+| --- | --- | --- |
+| `XXXXRT/GPT-SoVITS-v2Pro` | 32 kHz | [Hugging Face](https://huggingface.co/XXXXRT/GPT-SoVITS-v2Pro) · [ModelScope](https://modelscope.cn/models/XXXXRT/GPT-SoVITS-v2Pro) |
+| `XXXXRT/GPT-SoVITS-v2ProPlus` | 32 kHz | [Hugging Face](https://huggingface.co/XXXXRT/GPT-SoVITS-v2ProPlus) · [ModelScope](https://modelscope.cn/models/XXXXRT/GPT-SoVITS-v2ProPlus) |
+| `XXXXRT/GPT-SoVITS-v5turbo` | 48 kHz | [Hugging Face](https://huggingface.co/XXXXRT/GPT-SoVITS-v5turbo) · [ModelScope](https://modelscope.cn/models/XXXXRT/GPT-SoVITS-v5turbo) |
+| `XXXXRT/GPT-SoVITS-v5dev` | 48 kHz | [Hugging Face](https://huggingface.co/XXXXRT/GPT-SoVITS-v5dev) · [ModelScope](https://modelscope.cn/models/XXXXRT/GPT-SoVITS-v5dev) |
+
+Hugging Face and ModelScope hold the same files; add `--hub modelscope` to download from ModelScope.
 
 ## Install
 
@@ -52,7 +54,7 @@ First install Xcode with the Metal compiler (`xcodebuild -downloadComponent Meta
 pip install -e .
 ```
 
-`native/build.sh` first builds a pinned version of MLX with the patches in `native/scripts/mlx-patches` applied, then builds `gpt_sovits_server` and the Chinese dictionaries into `native/out`. The first build takes several minutes. On macOS, `pip install` installs only the Hugging Face client used to download models.
+`native/build.sh` first builds a pinned version of MLX with the patches in `native/scripts/mlx-patches` applied, then builds `gpt_sovits_server` and the Chinese dictionaries into `native/out`. The first build takes several minutes. On macOS, `pip install` installs only the Hugging Face and ModelScope clients used to download models.
 
 ## Serve
 
@@ -85,7 +87,7 @@ mini-gpt-sovits convert --gpt GPT_weights_v2ProPlus/my-voice-e15.ckpt --sovits S
 mini-gpt-sovits --model my-voice
 ```
 
-`convert` reads the files produced by the original GPT-SoVITS training: a text-to-semantic `.ckpt`, a SoVITS `.pth`, or both; a component that is not provided is taken from the released model. A fine-tuned `.pth` records its version (v2Pro, v2ProPlus, v5dev or v5turbo); for a released or older file, specify it with `--version`. V5 LoRA fine-tunes are merged into the released V5 weights. The remaining components (BERT, HuBERT, G2PW, the frontend tables, the speaker verification model and the V5 vocoder) are hard-linked or copied from the released model, so the converted directory is complete and loads directly on every platform. A copied directory takes about 1.7 GB; on the same disk as the Hugging Face cache, it takes little more than the converted weights. Files are read without executing pickled code, and files whose architecture differs from the released model are rejected. Conversion runs on the CPU; on macOS, first install PyTorch with `pip install -e .[convert]`.
+`convert` reads the files produced by the original GPT-SoVITS training: a text-to-semantic `.ckpt`, a SoVITS `.pth`, or both; a component that is not provided is taken from the released model. A fine-tuned `.pth` records its version (v2Pro, v2ProPlus, v5dev or v5turbo); for a released or older file, specify it with `--version`. V5 LoRA fine-tunes are merged into the released V5 weights. The remaining components (BERT, HuBERT, G2PW, the frontend tables, the speaker verification model and the V5 vocoder) are hard-linked or copied from the released model, so the converted directory is complete and loads directly on every platform. A copied directory takes about 1.7 GB; on the same disk as the download cache, it takes little more than the converted weights. Files are read without executing pickled code, and files whose architecture differs from the released model are rejected. Conversion runs on the CPU; on macOS, first install PyTorch with `pip install -e .[convert]`.
 
 ## Benchmark
 

@@ -27,7 +27,7 @@ from pathlib import Path
 lazy import torch
 lazy from safetensors.torch import load_file, save_file
 
-from mini_gpt_sovits.checkpoint import resolve_checkpoint
+from mini_gpt_sovits.checkpoint import add_hub_argument, resolve_checkpoint
 from mini_gpt_sovits.sovits.config import FLOW_MATCHING_VERSIONS, SOVITS_VERSIONS, SoVITSVersion
 
 
@@ -316,6 +316,7 @@ def parser() -> argparse.ArgumentParser:
         "--base",
         help="the released model the rest comes from: a Hub repository or a local checkpoint directory; XXXXRT/GPT-SoVITS-<version> by default",
     )
+    add_hub_argument(parser)
     parser.add_argument("--output", type=Path, required=True, help="a new directory to write")
     return parser
 
@@ -344,7 +345,7 @@ def main(argv: list[str] | None = None) -> None:
         pass
     base_name = args.base or RELEASED_MODELS[version]
     print(f"Released parts from {base_name}", flush=True)
-    base = resolve_checkpoint(base_name)
+    base = resolve_checkpoint(base_name, args.hub)
     replaced: dict[Path, dict[str, torch.Tensor]] = {}
     sources: dict[str, object] = {"base": base_name, "version": version}
     if args.gpt is not None:

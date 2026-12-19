@@ -22,6 +22,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from mini_gpt_sovits import webui
+from mini_gpt_sovits.checkpoint import add_hub_argument
 from mini_gpt_sovits.pipeline import Pipeline, PipelineOptions
 from mini_gpt_sovits.preprocess import RequestError
 
@@ -307,6 +308,7 @@ def main(argv: list[str] | None = None) -> None:
         required=True,
         help="a Hub repository such as XXXXRT/GPT-SoVITS-v2ProPlus, or a local checkpoint directory",
     )
+    add_hub_argument(parser)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--log-level", default="info")
@@ -326,7 +328,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     logging.basicConfig(level=args.log_level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     options = PipelineOptions(**{field.name: getattr(args, field.name) for field in fields(PipelineOptions)})
-    pipeline = Pipeline(args.model, options)
+    pipeline = Pipeline(args.model, options, hub=args.hub)
     app = create_app(pipeline)
     if args.webui:
         webui.mount(app)

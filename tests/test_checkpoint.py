@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from mini_gpt_sovits import checkpoint
 from mini_gpt_sovits.checkpoint import link_path
 
 
@@ -53,3 +54,20 @@ def test_link_path_falls_back_to_copies(tmp_path: Path, monkeypatch: pytest.Monk
     target = tmp_path / "view"
     link_path(source, target)
     assert read_tree(target) == read_tree(source)
+
+
+def test_modelscope_finds_a_hugging_face_commit_by_its_mirror_tag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = []
+
+    class Hub:
+        def download_repo(self, repo_id: str, repo_type: str, **options: object) -> Path:
+            calls.append((repo_id, options["revision"], options["allow_patterns"]))
+            return tmp_path
+
+    monkeypatch.setattr(checkpoint, "HubApi", Hub)
+    commit = "0123456789abcdef" * 2 + "01234567"
+    assert checkpoint.download("owner/bert", commit, "modelscope", ["*.json"]) == tmp_path
+    assert checkpoint.download("owner/entry", "v1", "modelscope") == tmp_path
+    assert calls == [("owner/bert", "hf-" + commit, ["*.json"]), ("owner/entry", "v1", None)]
