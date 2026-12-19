@@ -8,7 +8,7 @@ import triton.language as tl
 from triton.language.extra import libdevice
 
 
-HAS_GDC = hasattr(tl.extra.cuda, "gdc_wait") and hasattr(tl.extra.cuda, "gdc_launch_dependents")
+HAS_GDC = hasattr(tl.extra.cuda, "gdc_wait") and hasattr(tl.extra.cuda, "gdc_launch_dependents")  # type: ignore[attr-defined]
 
 
 @triton.jit(do_not_specialize=["slots"])
@@ -171,7 +171,7 @@ def embed_decode_kernel(
     columns = tl.arange(0, HIDDEN)
     alpha = tl.load(position_alpha).to(tl.float32)
     if USE_GDC:
-        tl.extra.cuda.gdc_wait()
+        tl.extra.cuda.gdc_wait()  # type: ignore[attr-defined]
     else:
         pass
     token = tl.load(tokens + row)
@@ -188,7 +188,7 @@ def embed_decode_kernel(
         (audio_vec.to(tl.float32) + scaled_pos.to(tl.float32)).to(tl.float16),
     )
     if USE_GDC:
-        tl.extra.cuda.gdc_launch_dependents()
+        tl.extra.cuda.gdc_launch_dependents()  # type: ignore[attr-defined]
     else:
         pass
 
@@ -221,7 +221,7 @@ def decode_attention_kernel(
         # note (XXXXRT666): graph padding rows share slot zero and have no committed KV.
         tl.store(result, 0.0)
         if USE_GDC:
-            tl.extra.cuda.gdc_launch_dependents()
+            tl.extra.cuda.gdc_launch_dependents()  # type: ignore[attr-defined]
         else:
             pass
         return
@@ -230,7 +230,7 @@ def decode_attention_kernel(
     start = tl.load(offsets + row)
     length = tl.load(lengths + row)
     if USE_GDC:
-        tl.extra.cuda.gdc_wait()
+        tl.extra.cuda.gdc_wait()  # type: ignore[attr-defined]
     else:
         pass
     source = projected + row * (3 * hidden) + channels
@@ -263,7 +263,7 @@ def decode_attention_kernel(
         maximum = next_max
     tl.store(result, tl.reshape(accumulator / total[:, None], (WIDTH * GROUP,)))
     if USE_GDC:
-        tl.extra.cuda.gdc_launch_dependents()
+        tl.extra.cuda.gdc_launch_dependents()  # type: ignore[attr-defined]
     else:
         pass
 
@@ -290,7 +290,7 @@ def splitk_gemm_kernel(
     k_per_split: tl.constexpr = K // SPLITS
     k_start = pid_s * k_per_split
     if USE_GDC:
-        tl.extra.cuda.gdc_wait()
+        tl.extra.cuda.gdc_wait()  # type: ignore[attr-defined]
     else:
         pass
     accumulator = tl.zeros((BM, BN), dtype=tl.float32)
@@ -309,7 +309,7 @@ def splitk_gemm_kernel(
         mask=rm[:, None] < M,
     )
     if USE_GDC:
-        tl.extra.cuda.gdc_launch_dependents()
+        tl.extra.cuda.gdc_launch_dependents()  # type: ignore[attr-defined]
     else:
         pass
 
@@ -334,7 +334,7 @@ def reduce_residual_norm_kernel(
     scale = tl.load(gain + inner)
     offset = tl.load(shift + inner)
     if USE_GDC:
-        tl.extra.cuda.gdc_wait()
+        tl.extra.cuda.gdc_wait()  # type: ignore[attr-defined]
     else:
         pass
     for split in tl.static_range(0, SPLITS):
@@ -347,7 +347,7 @@ def reduce_residual_norm_kernel(
     hidden = (centered * inverse_std * scale + offset).to(tl.float16)
     tl.store(normalized + row * IN_DIM + inner, hidden)
     if USE_GDC:
-        tl.extra.cuda.gdc_launch_dependents()
+        tl.extra.cuda.gdc_launch_dependents()  # type: ignore[attr-defined]
     else:
         pass
 
@@ -373,7 +373,7 @@ def batched_gemm_kernel(
     rn = pid_n * BN + tl.arange(0, BN)
     bias_values = tl.load(bias + rn)[None, :].to(tl.float32)
     if USE_GDC:
-        tl.extra.cuda.gdc_wait()
+        tl.extra.cuda.gdc_wait()  # type: ignore[attr-defined]
     else:
         pass
     accumulator = tl.zeros((BM, BN), dtype=tl.float32)
@@ -397,7 +397,7 @@ def batched_gemm_kernel(
         mask=rm[:, None] < M,
     )
     if USE_GDC:
-        tl.extra.cuda.gdc_launch_dependents()
+        tl.extra.cuda.gdc_launch_dependents()  # type: ignore[attr-defined]
     else:
         pass
 

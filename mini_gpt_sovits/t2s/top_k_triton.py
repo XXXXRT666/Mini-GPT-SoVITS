@@ -41,7 +41,7 @@ def draw_top_k_kernel(
     temperature = tl.load(parameters + 2 * POOL_ROWS + slot)
     step = tl.load(counts + slot)
     if USE_GDC:
-        tl.extra.cuda.gdc_wait()
+        tl.extra.cuda.gdc_wait()  # type: ignore[attr-defined]
     else:
         pass
     scores = tl.load(logits + row * VOCAB + ids, mask=valid, other=-float("inf"))
