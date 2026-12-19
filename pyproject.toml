@@ -43,3 +43,32 @@ include = ["mini_gpt_sovits*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py315"
+line-length = 120
+fix = true
+show-fixes = true
+
+[tool.ruff.lint]
+select = [
+    "B",  # flake8-bugbear
+    "E",  # pycodestyle error
+    "F",  # pyflakes
+    "I",  # isort
+    "UP",  # pyupgrade
+    "W",  # pycodestyle warning
+]
+
+[tool.ruff.lint.isort]
+lines-after-imports = 2
+known-first-party = ["mini_gpt_sovits"]
+combine-as-imports = true
+
+[tool.mypy]
+python_version = "3.15"
+show_error_codes = true
+pretty = true
+disallow_untyped_defs = false
+ignore_missing_imports = true
+check_untyped_defs = true

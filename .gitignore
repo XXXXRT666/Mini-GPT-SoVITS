@@ -1,9 +1,34 @@
+# Python
 __pycache__/
 *.py[cod]
+*.so
 *.egg-info/
+.eggs/
 build/
 dist/
 .venv/
+venv/
+.env
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Native build (native/build.sh) and clangd
+native/out/
+compile_commands.json
+.cache/
+
+# Generated audio
 *.wav
 *.pcm
-native/out/
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+.DS_Store

@@ -1,0 +1,37 @@
+default_install_hook_types: [pre-commit]
+
+# The MLX patches are applied with git apply, so their whitespace must stay as is.
+exclude: \.patch$
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+      - id: check-added-large-files
+      - id: check-merge-conflict
+      - id: check-symlinks
+      - id: check-executables-have-shebangs
+      - id: check-shebang-scripts-are-executable
+      - id: detect-private-key
+
+  # Settings in pyproject.toml ([tool.ruff]). Lint fixes what it can and reports the rest without failing.
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.8
+    hooks:
+      - id: ruff-check
+        types_or: [python, pyi]
+        args: [--fix, --exit-zero]
+      - id: ruff-format
+        types_or: [python, pyi]
+
+  # Same version as sglang-omni, where the native code comes from.
+  - repo: https://github.com/pre-commit/mirrors-clang-format
+    rev: v18.1.8
+    hooks:
+      - id: clang-format
+        types_or: [c, c++]
