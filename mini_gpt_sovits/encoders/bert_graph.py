@@ -11,13 +11,13 @@ import torch.nn.functional as F
 from tokenizers import Tokenizer
 from torch.nn.attention.varlen import varlen_attn
 from transformers import BertModel
+lazy import triton
+lazy from sgl_fa3 import flash_attn_varlen_func
 
 from mini_gpt_sovits.attention import CUDNN_ATTENTION_OFF
 from mini_gpt_sovits.platform import current_platform
-
-lazy import triton
 lazy from mini_gpt_sovits.encoders.bert_graph_triton import bert_add_layer_norm_kernel
-lazy from sgl_fa3 import flash_attn_varlen_func
+
 
 # note (XXXXRT666): 64 tokens covers typical split contexts including punctuation and special tokens.
 GRAPH_CONTEXT_TOKENS = 64
@@ -46,8 +46,7 @@ class FastChineseBertTokenizer:
         self.character_to_id: dict[str, int] = {
             token: token_id
             for token, token_id in vocab.items()
-            if len(token) == 1
-            and ("\u4e00" <= token <= "\u9fff" or token in SINGLE_TOKEN_PUNCTUATION)
+            if len(token) == 1 and ("\u4e00" <= token <= "\u9fff" or token in SINGLE_TOKEN_PUNCTUATION)
         }
 
     def encode_ids_batch(self, texts: list[str]) -> tuple[list[list[int]], list[bool]]:
@@ -273,9 +272,7 @@ class FastBertEncoder:
                     max_sequence_length,
                     seqused_k=valid_sequence_lengths,
                 ).view(token_count, self.hidden_size)
-            attention_update = F.linear(
-                attended, layer.attention_output_weight, layer.attention_output_bias
-            )
+            attention_update = F.linear(attended, layer.attention_output_weight, layer.attention_output_bias)
             bert_add_layer_norm_kernel[(token_count,)](
                 attention_update,
                 hidden_states,
@@ -288,14 +285,8 @@ class FastBertEncoder:
                 num_warps=4,
             )
             hidden_states, output_buffer = output_buffer, hidden_states
-            activated = F.gelu(
-                F.linear(
-                    hidden_states, layer.intermediate_weight, layer.intermediate_bias
-                )
-            )
-            feed_forward_update = F.linear(
-                activated, layer.output_weight, layer.output_bias
-            )
+            activated = F.gelu(F.linear(hidden_states, layer.intermediate_weight, layer.intermediate_bias))
+            feed_forward_update = F.linear(activated, layer.output_weight, layer.output_bias)
             bert_add_layer_norm_kernel[(token_count,)](
                 feed_forward_update,
                 hidden_states,
@@ -321,15 +312,10 @@ class FastBertEncoder:
                     dtype=torch.int64,
                     device=self.device,
                 )
-                position_ids = torch.arange(
-                    GRAPH_CONTEXT_TOKENS, dtype=torch.int64, device=self.device
-                ).repeat(row_capacity)
-                offsets = (
-                    torch.arange(
-                        row_capacity + 1, dtype=torch.int32, device=self.device
-                    )
-                    * GRAPH_CONTEXT_TOKENS
+                position_ids = torch.arange(GRAPH_CONTEXT_TOKENS, dtype=torch.int64, device=self.device).repeat(
+                    row_capacity
                 )
+                offsets = torch.arange(row_capacity + 1, dtype=torch.int32, device=self.device) * GRAPH_CONTEXT_TOKENS
                 valid_token_lengths = torch.full(
                     (row_capacity,),
                     GRAPH_CONTEXT_TOKENS,
@@ -344,9 +330,7 @@ class FastBertEncoder:
                     valid_token_lengths,
                 )
                 graph = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(
-                    graph, stream=stream, pool=pool, capture_error_mode="thread_local"
-                ):
+                with torch.cuda.graph(graph, stream=stream, pool=pool, capture_error_mode="thread_local"):
                     hidden_states = self.forward_varlen(
                         token_ids,
                         position_ids,
@@ -369,29 +353,19 @@ class FastBertEncoder:
         self.packed_graphs = captured
 
     @torch.no_grad()
-    def encode_packed(
-        self, token_id_rows: list[list[int]]
-    ) -> tuple[torch.Tensor, list[int]]:
+    def encode_packed(self, token_id_rows: list[list[int]]) -> tuple[torch.Tensor, list[int]]:
         """Encode variable-length token rows and return flat [tokens, hidden] states plus each row's start offset."""
         row_count = len(token_id_rows)
         lengths = [len(row) for row in token_id_rows]
         max_length = max(lengths)
         for packed_graph in self.packed_graphs:
-            if (
-                row_count > packed_graph.row_capacity
-                or max_length > GRAPH_CONTEXT_TOKENS
-            ):
+            if row_count > packed_graph.row_capacity or max_length > GRAPH_CONTEXT_TOKENS:
                 continue
             else:
                 pass
-            padded_rows = [
-                row + [self.pad_token_id] * (GRAPH_CONTEXT_TOKENS - len(row))
-                for row in token_id_rows
-            ]
+            padded_rows = [row + [self.pad_token_id] * (GRAPH_CONTEXT_TOKENS - len(row)) for row in token_id_rows]
             host_tokens = torch.tensor(padded_rows, dtype=torch.int64, device="cpu")
-            packed_graph.token_ids[: row_count * GRAPH_CONTEXT_TOKENS].copy_(
-                host_tokens.view(-1), non_blocking=True
-            )
+            packed_graph.token_ids[: row_count * GRAPH_CONTEXT_TOKENS].copy_(host_tokens.view(-1), non_blocking=True)
             host_lengths = torch.tensor(
                 lengths + [0] * (packed_graph.row_capacity - row_count),
                 dtype=torch.int32,
@@ -414,43 +388,31 @@ class FastBertEncoder:
             running_offset += len(row)
             cumulative_lengths.append(running_offset)
         packed_inputs = (
-            host_int64_tensor(flat_token_ids + flat_position_ids)
-            .view(2, -1)
-            .to(self.device, non_blocking=True)
+            host_int64_tensor(flat_token_ids + flat_position_ids).view(2, -1).to(self.device, non_blocking=True)
         )
         token_ids, position_ids = packed_inputs.unbind(0)
-        cumulative_sequence_lengths = torch.frombuffer(
-            array("i", cumulative_lengths), dtype=torch.int32
-        ).to(self.device, non_blocking=True)
-        hidden_states = self.forward_varlen(
-            token_ids, position_ids, cumulative_sequence_lengths, max_length
+        cumulative_sequence_lengths = torch.frombuffer(array("i", cumulative_lengths), dtype=torch.int32).to(
+            self.device, non_blocking=True
         )
+        hidden_states = self.forward_varlen(token_ids, position_ids, cumulative_sequence_lengths, max_length)
         return hidden_states, row_offsets
 
 
 @torch.no_grad()
 @CUDNN_ATTENTION_OFF
-def capture_bert_graphs(
-    model: BertModel, stream: torch.cuda.Stream, pool: tuple[int, int]
-) -> list[BertGraph]:
+def capture_bert_graphs(model: BertModel, stream: torch.cuda.Stream, pool: tuple[int, int]) -> list[BertGraph]:
     """Capture independent text rows on the frontend's serving stream."""
     graphs = []
     with torch.cuda.stream(stream):
         for rows in (1, 4, 8):
-            input_ids = torch.zeros(
-                (rows, GRAPH_CONTEXT_TOKENS), dtype=torch.long, device=stream.device
-            )
+            input_ids = torch.zeros((rows, GRAPH_CONTEXT_TOKENS), dtype=torch.long, device=stream.device)
             # note (XXXXRT666): a prepared 4D mask avoids the host check for an all-valid batch during capture.
             attention_bias = torch.zeros_like(input_ids, dtype=model.dtype)
             mask = attention_bias[:, None, None, :]
             model(input_ids=input_ids, attention_mask=mask)
             graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(
-                graph, stream=stream, pool=pool, capture_error_mode="thread_local"
-            ):
-                hidden_states = model(
-                    input_ids=input_ids, attention_mask=mask
-                ).last_hidden_state
+            with torch.cuda.graph(graph, stream=stream, pool=pool, capture_error_mode="thread_local"):
+                hidden_states = model(input_ids=input_ids, attention_mask=mask).last_hidden_state
             graphs.append(
                 BertGraph(
                     input_ids=input_ids,

@@ -9,8 +9,11 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 from torch.nn.attention.varlen import varlen_attn
+lazy import triton
+lazy from sgl_fa3 import flash_attn_varlen_func
 
 from mini_gpt_sovits.attention import CUDNN_ATTENTION_OFF
+from mini_gpt_sovits.platform import current_platform
 from mini_gpt_sovits.sovits_v5.block_cache import BlockCache
 from mini_gpt_sovits.sovits_v5.dit_embeddings import (
     InputEmbedding,
@@ -18,14 +21,11 @@ from mini_gpt_sovits.sovits_v5.dit_embeddings import (
     TimestepEmbedding,
 )
 from mini_gpt_sovits.sovits_v5.mel import MEL_CHANNELS
-from mini_gpt_sovits.platform import current_platform
-
-lazy import triton
 lazy from mini_gpt_sovits.sovits_v5.dit_triton import (
-    rotary_kernel,
     gated_layer_norm_kernel,
+    rotary_kernel,
 )
-lazy from sgl_fa3 import flash_attn_varlen_func
+
 
 TEXT_CHANNELS = 512
 HIDDEN_CHANNELS = 1024
@@ -50,9 +50,7 @@ AttentionLayout = torch.Tensor | tuple[torch.Tensor, torch.Tensor] | None
 
 def compute_rotary_phases(frame_count: int, device: torch.device) -> torch.Tensor:
     """Unit complex rotations [frames, head channels / 2] of frames 0 to frame_count - 1 for one head."""
-    inverse_frequencies = 1.0 / (
-        ROTARY_BASE ** (torch.arange(0, HEAD_CHANNELS, 2).float() / HEAD_CHANNELS)
-    )
+    inverse_frequencies = 1.0 / (ROTARY_BASE ** (torch.arange(0, HEAD_CHANNELS, 2).float() / HEAD_CHANNELS))
     # note (XXXXRT666): the checkpoint stores these frequencies in fp16 and inference has always used the rounded values
     inverse_frequencies = inverse_frequencies.half().float().to(device)
     positions = torch.arange(frame_count, device=device).float()
@@ -65,9 +63,7 @@ def apply_rotary(projected: torch.Tensor, rotary_phases: torch.Tensor) -> None:
     rotary_channels = 2 * rotary_phases.shape[-1]
     leading_channels = projected.unflatten(-1, (3, -1))[:, :, :2, :rotary_channels]
     pairs = torch.view_as_complex(leading_channels.float().unflatten(-1, (-1, 2)))
-    leading_channels.copy_(
-        torch.view_as_real(pairs * rotary_phases[:, None]).flatten(-2)
-    )
+    leading_channels.copy_(torch.view_as_real(pairs * rotary_phases[:, None]).flatten(-2))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -89,9 +85,7 @@ class AdaptiveModulation(nn.Module):
         return self.linear(F.silu(timestep_embedding))
 
 
-def modulated_layer_norm(
-    hidden_states: torch.Tensor, scale: torch.Tensor, shift: torch.Tensor
-) -> torch.Tensor:
+def modulated_layer_norm(hidden_states: torch.Tensor, scale: torch.Tensor, shift: torch.Tensor) -> torch.Tensor:
     """Layer norm of [batch, frames, channels] scaled by scale (1 already added) and shifted by shift, both [channels]."""
     return F.layer_norm(
         hidden_states,
@@ -140,9 +134,7 @@ class SelfAttention(nn.Module):
         self.to_v = nn.Linear(hidden_channels, inner_channels)
         self.to_out = nn.ModuleList([nn.Linear(inner_channels, hidden_channels)])
         self.fused_projection: tuple[torch.Tensor, torch.Tensor] | None = None
-        self.fp8_projection: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = (
-            None
-        )
+        self.fp8_projection: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None
 
     @torch.no_grad()
     def fuse_projections(self, *, fp8: bool = False) -> None:
@@ -161,9 +153,7 @@ class SelfAttention(nn.Module):
         self.fp8_projection = None
         if fp8:
             # note (XXXXRT666): the modulated attention input stays within the E4M3 range on V5turbo and V5dev (max bound <= 118 across 1-128 steps). Round it in the preceding norm and scale only the weights.
-            scale = (weight.abs().amax().float().view(1) / FP8_MAX).clamp_min(
-                torch.finfo(torch.float32).tiny
-            )
+            scale = (weight.abs().amax().float().view(1) / FP8_MAX).clamp_min(torch.finfo(torch.float32).tiny)
             quantized = (weight.float() / scale).clamp_(-FP8_MAX, FP8_MAX).to(FP8_DTYPE)
             self.fp8_projection = (quantized.t(), torch.ones_like(scale), scale)
         else:
@@ -176,10 +166,7 @@ class SelfAttention(nn.Module):
         attention_layout: AttentionLayout = None,
     ) -> torch.Tensor:
         # note (XXXXRT666): a dtype or device change replaces to_q's weight, which leaves the fused copy stale
-        if (
-            self.fused_projection is None
-            or self.fused_projection[0].data_ptr() != self.to_q.weight.data_ptr()
-        ):
+        if self.fused_projection is None or self.fused_projection[0].data_ptr() != self.to_q.weight.data_ptr():
             self.fuse_projections()
         else:
             pass
@@ -188,34 +175,24 @@ class SelfAttention(nn.Module):
         if hidden_states.dtype == FP8_DTYPE:
             assert self.fp8_projection is not None
             weight, input_scale, weight_scale = self.fp8_projection
-            projected = (
-                torch._scaled_mm(  # noqa: SLF001  # leading-underscore: PyTorch API
-                    hidden_states.flatten(0, 1),
-                    weight,
-                    scale_a=input_scale,
-                    scale_b=weight_scale,
-                    bias=self.fused_projection[1],
-                    out_dtype=torch.float16,
-                    use_fast_accum=True,
-                ).view(batch, frames, -1)
-            )
+            projected = torch._scaled_mm(  # noqa: SLF001  # leading-underscore: PyTorch API
+                hidden_states.flatten(0, 1),
+                weight,
+                scale_a=input_scale,
+                scale_b=weight_scale,
+                bias=self.fused_projection[1],
+                out_dtype=torch.float16,
+                use_fast_accum=True,
+            ).view(batch, frames, -1)
         else:
             projected = F.linear(hidden_states, *self.fused_projection)
         if not isinstance(attention_layout, tuple):
             apply_rotary(projected, rotary_phases)
             query, key, value = (
-                projected.view(batch, frames, 3, HEAD_COUNT, HEAD_CHANNELS)
-                .permute(2, 0, 3, 1, 4)
-                .unbind()
+                projected.view(batch, frames, 3, HEAD_COUNT, HEAD_CHANNELS).permute(2, 0, 3, 1, 4).unbind()
             )
-            key_mask = (
-                attention_layout.transpose(1, 2).unsqueeze(1)
-                if attention_layout is not None
-                else None
-            )
-            attended = F.scaled_dot_product_attention(
-                query, key, value, attn_mask=key_mask
-            )
+            key_mask = attention_layout.transpose(1, 2).unsqueeze(1) if attention_layout is not None else None
+            attended = F.scaled_dot_product_attention(query, key, value, attn_mask=key_mask)
             attended = attended.transpose(1, 2).reshape(batch, frames, -1)
         else:
             offsets, valid_frames = attention_layout
@@ -228,15 +205,9 @@ class SelfAttention(nn.Module):
                 HEAD_CHANNELS,
                 ROTARY_TILE_FRAMES,
             )
-            query, key, value = projected.view(-1, 3, HEAD_COUNT, HEAD_CHANNELS).unbind(
-                1
-            )
+            query, key, value = projected.view(-1, 3, HEAD_COUNT, HEAD_CHANNELS).unbind(1)
             # note (XXXXRT666): a different voice can change the number of cache misses. Keep the attention backend fixed when the replay shrinks.
-            attention = (
-                flash_attn_varlen_func
-                if current_platform.supports_paged_fa3(query.device)
-                else varlen_attn
-            )
+            attention = flash_attn_varlen_func if current_platform.supports_paged_fa3(query.device) else varlen_attn
             attended = attention(
                 query,
                 key,
@@ -266,9 +237,7 @@ class FeedForward(nn.Module):
             nn.Linear(inner_channels, hidden_channels),
         )
 
-    def forward(
-        self, hidden_states: torch.Tensor, *, fuse_gelu: bool = False
-    ) -> torch.Tensor:
+    def forward(self, hidden_states: torch.Tensor, *, fuse_gelu: bool = False) -> torch.Tensor:
         if fuse_gelu:
             (up, _activation), _dropout, down = self.ff
             # note (XXXXRT666): the cuBLASLt epilogue combines bias and tanh GELU without writing the pre-activation.
@@ -287,9 +256,7 @@ class DiffusionTransformerBlock(nn.Module):
         super().__init__()
         self.attn_norm = AdaptiveModulation(hidden_channels, BLOCK_MODULATION_COUNT)
         self.attn = SelfAttention(hidden_channels)
-        self.ff = FeedForward(
-            hidden_channels, hidden_channels * FEED_FORWARD_MULTIPLIER
-        )
+        self.ff = FeedForward(hidden_channels, hidden_channels * FEED_FORWARD_MULTIPLIER)
 
     def forward(
         self,
@@ -326,9 +293,7 @@ class DiffusionTransformer(nn.Module):
     def __init__(self) -> None:
         super().__init__()
         self.time_embed = TimestepEmbedding(HIDDEN_CHANNELS)
-        self.text_embed = TextEmbedding(
-            TEXT_CHANNELS, TEXT_CONVOLUTION_LAYERS, TEXT_CONVOLUTION_MULTIPLIER
-        )
+        self.text_embed = TextEmbedding(TEXT_CHANNELS, TEXT_CONVOLUTION_LAYERS, TEXT_CONVOLUTION_MULTIPLIER)
         self.input_embed = InputEmbedding(MEL_CHANNELS, TEXT_CHANNELS, HIDDEN_CHANNELS)
         self.transformer_blocks = nn.ModuleList(
             [DiffusionTransformerBlock(HIDDEN_CHANNELS) for _ in range(BLOCK_COUNT)]
@@ -340,17 +305,11 @@ class DiffusionTransformer(nn.Module):
     def fuse_projections(self, *, fp8: bool = False) -> None:
         """Fuse each block's query, key and value projections at load, so no request pays for it."""
         for index, block in enumerate(self.transformer_blocks):
-            middle = (
-                FP16_EDGE_BLOCKS
-                <= index
-                < len(self.transformer_blocks) - FP16_EDGE_BLOCKS
-            )
+            middle = FP16_EDGE_BLOCKS <= index < len(self.transformer_blocks) - FP16_EDGE_BLOCKS
             block.attn.fuse_projections(fp8=fp8 and middle)
 
     @torch.no_grad()
-    def step_modulations(
-        self, flow_steps: int, device: torch.device
-    ) -> StepModulations:
+    def step_modulations(self, flow_steps: int, device: torch.device) -> StepModulations:
         """The modulations of the flow_steps Euler steps at flow times step / flow_steps, computed once per sampling run."""
         step_size = 1 / flow_steps
         timesteps = torch.tensor(
@@ -365,9 +324,7 @@ class DiffusionTransformer(nn.Module):
         ).unflatten(-1, (BLOCK_MODULATION_COUNT, -1))
         # note (XXXXRT666): rows 1 and 4 are the attention and feed-forward scales, row 0 of the final pair is its scale
         blocks[:, :, 1::3] += 1
-        final = self.norm_out(timestep_embedding).unflatten(
-            -1, (FINAL_MODULATION_COUNT, -1)
-        )
+        final = self.norm_out(timestep_embedding).unflatten(-1, (FINAL_MODULATION_COUNT, -1))
         final[:, 0] += 1
         return StepModulations(blocks=blocks, final=final)
 
@@ -384,16 +341,12 @@ class DiffusionTransformer(nn.Module):
         padded_prompt_mel is [batch, frames, mel], zero past the prompt; conditioning is [batch, frames, text]. with_unconditional appends a second batch whose prompt mel is zeroed, for classifier-free guidance.
         """
         text_embedding = self.text_embed(conditioning, valid_mask)
-        projected_condition = self.input_embed.project_condition(
-            padded_prompt_mel, text_embedding
-        )
+        projected_condition = self.input_embed.project_condition(padded_prompt_mel, text_embedding)
         if with_unconditional:
             unconditional_projection = self.input_embed.project_condition(
                 torch.zeros_like(padded_prompt_mel), text_embedding
             )
-            projected_condition = torch.cat(
-                (projected_condition, unconditional_projection)
-            )
+            projected_condition = torch.cat((projected_condition, unconditional_projection))
         else:
             pass
         return projected_condition
@@ -405,12 +358,8 @@ class DiffusionTransformer(nn.Module):
         rotary_phases: torch.Tensor,
         attention_layout: AttentionLayout = None,
     ) -> torch.Tensor:
-        for block, modulation in zip(
-            self.transformer_blocks, block_modulations, strict=True
-        ):
-            hidden_states = block(
-                hidden_states, modulation, rotary_phases, attention_layout
-            )
+        for block, modulation in zip(self.transformer_blocks, block_modulations, strict=True):
+            hidden_states = block(hidden_states, modulation, rotary_phases, attention_layout)
         return hidden_states
 
     @CUDNN_ATTENTION_OFF
@@ -455,13 +404,9 @@ class DiffusionTransformer(nn.Module):
                 valid_frames,
             )
         elif block_graph is not None:
-            hidden_states = block_graph.replay(
-                hidden_states, block_modulations, valid_frames
-            )
+            hidden_states = block_graph.replay(hidden_states, block_modulations, valid_frames)
         else:
-            hidden_states = self.run_blocks(
-                hidden_states, block_modulations, rotary_phases, valid_mask
-            )
+            hidden_states = self.run_blocks(hidden_states, block_modulations, rotary_phases, valid_mask)
         scale, shift = final_modulation.unbind()
         return self.proj_out(modulated_layer_norm(hidden_states, scale, shift))
 
@@ -480,15 +425,11 @@ def run_full_step_graph(
     """Run InputEmbedding, all transformer blocks, final modulated norm and proj_out inside one CUDA graph."""
     hidden_states = model.input_embed(noisy_mel, projected_condition, valid_mask)
     blocks = model.transformer_blocks
-    normalized = modulated_layer_norm(
-        hidden_states, block_modulations[0, 1], block_modulations[0, 0]
-    )
+    normalized = modulated_layer_norm(hidden_states, block_modulations[0, 1], block_modulations[0, 0])
     for index, block in enumerate(blocks):
         _, _, gate, shift, scale, feed_forward_gate = block_modulations[index].unbind()
         attended = block.attn(normalized, rotary_phases, attention_layout)
-        hidden_states, normalized = gated_layer_norm(
-            hidden_states, attended, gate, scale, shift
-        )
+        hidden_states, normalized = gated_layer_norm(hidden_states, attended, gate, scale, shift)
         transformed = block.ff(normalized, fuse_gelu=True)
         if index + 1 == len(blocks):
             final_scale, final_shift = final_modulation.unbind()
@@ -521,15 +462,11 @@ def run_graph_blocks(
     """Run a nonempty block range, writing the last residual back to the input buffer."""
     hidden_states = workspace
     # note (XXXXRT666): during graph capture the MLP residual can share a launch with the next block's attention normalization.
-    normalized = modulated_layer_norm(
-        hidden_states, block_modulations[0, 1], block_modulations[0, 0]
-    )
+    normalized = modulated_layer_norm(hidden_states, block_modulations[0, 1], block_modulations[0, 0])
     for index, block in enumerate(blocks):
         _, _, gate, shift, scale, feed_forward_gate = block_modulations[index].unbind()
         attended = block.attn(normalized, rotary_phases, attention_layout)
-        hidden_states, normalized = gated_layer_norm(
-            hidden_states, attended, gate, scale, shift
-        )
+        hidden_states, normalized = gated_layer_norm(hidden_states, attended, gate, scale, shift)
         transformed = block.ff(normalized, fuse_gelu=True)
         if index + 1 == len(blocks):
             torch.addcmul(hidden_states, feed_forward_gate, transformed, out=workspace)
@@ -565,15 +502,9 @@ class DiTBlockGraph:
         self.hidden_states = workspace
         rows, frames, _ = workspace.shape
         self.is_full_step = block_range == slice(None)
-        self.modulations = weight.new_zeros(
-            len(blocks), BLOCK_MODULATION_COUNT, HIDDEN_CHANNELS
-        )
-        self.offsets = (
-            torch.arange(rows + 1, device=weight.device, dtype=torch.int32) * frames
-        )
-        self.valid_frames = torch.full(
-            (rows,), frames, device=weight.device, dtype=torch.int32
-        )
+        self.modulations = weight.new_zeros(len(blocks), BLOCK_MODULATION_COUNT, HIDDEN_CHANNELS)
+        self.offsets = torch.arange(rows + 1, device=weight.device, dtype=torch.int32) * frames
+        self.valid_frames = torch.full((rows,), frames, device=weight.device, dtype=torch.int32)
         self.rotary_phases = compute_rotary_phases(frames, weight.device)
         if self.is_full_step:
             self.noisy_mel: torch.Tensor | None = (
@@ -584,18 +515,14 @@ class DiTBlockGraph:
             self.velocity: torch.Tensor | None = (
                 weight.new_zeros(rows, frames, MEL_CHANNELS)
                 if velocity_workspace is None
-                else velocity_workspace[: rows * frames].view(
-                    rows, frames, MEL_CHANNELS
-                )
+                else velocity_workspace[: rows * frames].view(rows, frames, MEL_CHANNELS)
             )
             self.valid_mask: torch.Tensor | None = (
                 weight.new_ones(rows, frames, 1)
                 if mask_workspace is None
                 else mask_workspace[: rows * frames].view(rows, frames, 1)
             )
-            self.final_modulation: torch.Tensor | None = weight.new_zeros(
-                FINAL_MODULATION_COUNT, HIDDEN_CHANNELS
-            )
+            self.final_modulation: torch.Tensor | None = weight.new_zeros(FINAL_MODULATION_COUNT, HIDDEN_CHANNELS)
             assert (
                 self.noisy_mel is not None
                 and self.velocity is not None
@@ -641,9 +568,7 @@ class DiTBlockGraph:
         with torch.cuda.stream(stream):
             run()
         self.graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(
-            self.graph, stream=stream, pool=pool, capture_error_mode="thread_local"
-        ):
+        with torch.cuda.graph(self.graph, stream=stream, pool=pool, capture_error_mode="thread_local"):
             run()
 
     def prepare_step(
@@ -665,11 +590,7 @@ class DiTBlockGraph:
             self.valid_frames[active_rows:].fill_(capacity_frames)
         else:
             pass
-        if (
-            valid_mask is None
-            and active_rows == capacity_rows
-            and active_frames == capacity_frames
-        ):
+        if valid_mask is None and active_rows == capacity_rows and active_frames == capacity_frames:
             self.valid_mask.fill_(1.0)
         else:
             self.valid_mask.zero_()
@@ -690,11 +611,7 @@ class DiTBlockGraph:
         active_rows: int,
     ) -> torch.Tensor:
         """Replay InputEmbedding, all blocks, final norm and proj_out in one graph launch."""
-        assert (
-            self.noisy_mel is not None
-            and self.final_modulation is not None
-            and self.velocity is not None
-        )
+        assert self.noisy_mel is not None and self.final_modulation is not None and self.velocity is not None
         if projected_condition is not None:
             self.prepare_step(projected_condition, valid_frames, valid_mask)
         else:
@@ -703,9 +620,7 @@ class DiTBlockGraph:
         if batch == active_rows:
             self.noisy_mel[:active_rows, :frames].copy_(noisy_mel)
         else:
-            self.noisy_mel[:active_rows, :frames].view(
-                2, batch, frames, MEL_CHANNELS
-            ).copy_(noisy_mel.unsqueeze(0))
+            self.noisy_mel[:active_rows, :frames].view(2, batch, frames, MEL_CHANNELS).copy_(noisy_mel.unsqueeze(0))
         self.modulations.copy_(block_modulations)
         self.final_modulation.copy_(final_modulation)
         self.graph.replay()
