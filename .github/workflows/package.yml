@@ -1,0 +1,35 @@
+name: Windows package
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: Upload the zip to modelscope.cn/models/XXXXRT/GPT-SoVITS-Packages
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: false
+      - name: Disk space
+        run: Get-PSDrive -PSProvider FileSystem
+      - name: Build
+        id: build
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run --no-project --python 3.13 packaging/build.py --output C:\mini-gpt-sovits
+      - name: Upload to ModelScope
+        if: inputs.upload
+        env:
+          MS_TOKEN: ${{ secrets.MS_TOKEN }}
+          PACKAGE_ZIP: ${{ steps.build.outputs.zip }}
+        run: uv run --no-project --python 3.13 --with "modelscope-hub>=0.7" packaging/upload.py $env:PACKAGE_ZIP
