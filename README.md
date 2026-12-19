@@ -2,7 +2,9 @@
 
 English | [简体中文](README_zh.md)
 
-A small, fast inference server for [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) on NVIDIA GPUs, for Linux and Windows, and on Apple Silicon Macs. On NVIDIA it runs the whole model in one process: the text frontend, BERT and the reference encoders, a continuous-batching text-to-semantic decoder with CUDA graphs and Triton kernels, and the SoVITS vocoder, each on its own CUDA stream. On macOS the same server is a C++ program on [MLX](https://github.com/ml-explore/mlx), with no Python at run time.
+A small, fast inference server for [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) on NVIDIA GPUs, for Linux and Windows, and on Apple Silicon Macs. On NVIDIA it is pure Python; on macOS the same server is a C++ program on [MLX](https://github.com/ml-explore/mlx), with no Python at run time.
+
+On one H100, against the original GPT-SoVITS, it serves 51–127× the throughput at 128 concurrent requests. A single request is 14–19× faster for one sentence and 11–76× faster for a 1,000- or 10,000-character document. See [Benchmark](#benchmark).
 
 It is ported from the GPT-SoVITS support in [SGLang-Omni](https://github.com/sgl-project/sglang-omni), without SGLang: the PyTorch model and engine from [#5263](https://github.com/sgl-project/sglang-omni/pull/5263), the NVIDIA overlap and batching from [#5409](https://github.com/sgl-project/sglang-omni/pull/5409), and the MLX runtime from [#5343](https://github.com/sgl-project/sglang-omni/pull/5343).
 
@@ -89,38 +91,38 @@ mini-gpt-sovits --model my-voice
 
 One H100 80GB. C is the number of concurrent requests, each on its own connection. sglang-omni and Mini send 48, 96, 192 and 1,024 WAV requests at C1, C8, C32 and C128, the original 24, 48, 96 and 384.
 
-### Concurrent WAV throughput
+### Concurrent throughput (WAV)
 
-Audio seconds per second, original → sglang-omni → Mini; the last column is Mini over the original.
+Seconds of audio generated per second, original → sglang-omni → Mini. The last column is Mini's throughput as a multiple of the original's.
 
-| Model | C1 | C8 | C32 | C128 | C128 P95 | Mini ÷ original, C1 / C128 |
+| Model | C1 | C8 | C32 | C128 | C128 P95 latency | Mini vs original (C1 / C128) |
 |:---|---:|---:|---:|---:|---:|---:|
 | V2 Pro | 4.9 → 75.6 → 79.6× | 5.4 → 300.8 → 331.0× | 6.1 → 563.3 → 619.2× | 6.1 → 732.5 → 772.9× | 107.2 s → 983 ms → 905 ms | 16× / **127×** |
 | V2 ProPlus | 4.5 → 73.6 → 80.7× | 5.0 → 284.7 → 330.6× | 5.9 → 496.6 → 581.1× | 5.9 → 629.6 → 686.1× | 110.5 s → 1,134 ms → 1,010 ms | 18× / **116×** |
 | V5turbo | 4.5 → 66.3 → 65.8× | 5.1 → 217.4 → 208.5× | 5.6 → 340.4 → 334.7× | 5.7 → 378.1 → 357.9× | 113.7 s → 1,847 ms → 1,963 ms | 14× / **62×** |
 | V5dev | 2.7 → 46.9 → 50.4× | 2.9 → 98.5 → 106.5× | 3.1 → 130.6 → 138.2× | 2.7 → 132.5 → 139.7× | 252.5 s → 5,016 ms → 4,695 ms | 19× / **51×** |
 
-### Single-request streaming PCM16
+### Single-request streaming (PCM16)
 
-Median of repeated runs, original → sglang-omni → Mini. TTFB is the time to the first audio chunk. The short prompt is one sentence; the 1k and 10k prompts are 1,000- and 10,000-character Chinese documents.
+Median of repeated runs, original → sglang-omni → Mini. TTFB is the time from sending the request to the first audio chunk. The short prompt is one sentence; 1k and 10k are 1,000- and 10,000-character Chinese documents. The last column is how many times faster Mini finishes the 1k and 10k documents than the original.
 
-| Model | Short TTFB ms | 1k TTFB ms | 1k complete s | 10k TTFB ms | 10k complete s |
-|:---|---:|---:|---:|---:|---:|
-| V2 Pro | 1,159 → 43.3 → 38.6 | 1,212 → 61.6 → 58.8 | 3.57 → 0.28 → 0.29 | 1,113 → 74.4 → 66.7 | 45.6 → 1.80 → 1.80 |
-| V2 ProPlus | 1,213 → 45.0 → 38.3 | 1,192 → 63.5 → 58.9 | 3.57 → 0.33 → 0.32 | 1,276 → 71.8 → 66.8 | 76.4 → 2.12 → 2.10 |
-| V5turbo | 1,154 → 48.2 → 47.1 | 3,830 → 69.0 → 68.0 | 10.5 → 0.51 → 0.52 | 3,845 → 73.4 → 76.1 | 107.3 → 3.84 → 3.89 |
-| V5dev | 1,827 → 70.0 → 62.2 | 31,348 → 92.5 → 85.0 | 78.3 → 1.16 → 1.12 | 29,969 → 100.4 → 93.1 | 744.3 → 9.95 → 9.78 |
+| Model | Short TTFB ms | 1k TTFB ms | 1k total s | 10k TTFB ms | 10k total s | Mini vs original (1k / 10k total) |
+|:---|---:|---:|---:|---:|---:|---:|
+| V2 Pro | 1,159 → 43.3 → 38.6 | 1,212 → 61.6 → 58.8 | 3.57 → 0.28 → 0.29 | 1,113 → 74.4 → 66.7 | 45.6 → 1.80 → 1.80 | 12× / 25× |
+| V2 ProPlus | 1,213 → 45.0 → 38.3 | 1,192 → 63.5 → 58.9 | 3.57 → 0.33 → 0.32 | 1,276 → 71.8 → 66.8 | 76.4 → 2.12 → 2.10 | 11× / 36× |
+| V5turbo | 1,154 → 48.2 → 47.1 | 3,830 → 69.0 → 68.0 | 10.5 → 0.51 → 0.52 | 3,845 → 73.4 → 76.1 | 107.3 → 3.84 → 3.89 | 20× / 28× |
+| V5dev | 1,827 → 70.0 → 62.2 | 31,348 → 92.5 → 85.0 | 78.3 → 1.16 → 1.12 | 29,969 → 100.4 → 93.1 | 744.3 → 9.95 → 9.78 | 70× / 76× |
 
-### Startup and memory
+### Startup time and memory
 
-Original → sglang-omni → Mini. Startup runs from launch to a healthy server. Ready memory is the GPU memory in use then; peak is the highest during the run.
+Original → sglang-omni → Mini. Startup time runs from process start until the server accepts requests; peak memory is the most GPU memory in use during the whole run.
 
-| Model | Startup s | Ready MiB | Peak MiB |
-|:---|---:|---:|---:|
-| V2 Pro | 15.6 → 81.1 → 21.5 | 2,841 → 7,575 → 7,611 | 9,789 → 10,387 → 10,397 |
-| V2 ProPlus | 15.0 → 82.0 → 18.5 | 2,885 → 8,129 → 8,139 | 10,405 → 11,653 → 11,611 |
-| V5turbo | 14.0 → 77.5 → 22.2 | 3,329 → 7,983 → 8,053 | 9,383 → 10,971 → 10,991 |
-| V5dev | 13.2 → 84.8 → 15.6 | 3,329 → 8,173 → 8,221 | 9,387 → 11,181 → 11,205 |
+| Model | Startup s | Peak memory MiB |
+|:---|---:|---:|
+| V2 Pro | 15.6 → 81.1 → 21.5 | 9,789 → 10,387 → 10,397 |
+| V2 ProPlus | 15.0 → 82.0 → 18.5 | 10,405 → 11,653 → 11,611 |
+| V5turbo | 14.0 → 77.5 → 22.2 | 9,383 → 10,971 → 10,991 |
+| V5dev | 13.2 → 84.8 → 15.6 | 9,387 → 11,181 → 11,205 |
 
 ### Apple Silicon Mac
 
