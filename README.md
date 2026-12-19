@@ -87,16 +87,7 @@ mini-gpt-sovits --model my-voice
 
 ## Benchmark
 
-One H100 80GB, one server at a time, with the load client on separate CPUs; other users kept the shared host's load average at 30-50. Each cell reads original → sglang-omni → Mini.
-
-- **Original:** [RVC-Boss/GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) `6d51ffc`, `api_v2.py` with FlashAttention, CUDA Graph and parallel inference on and Cache-DiT off (PyTorch 2.7.1, CUDA 12.8, flash-attn 2.8.3). Sentences go in with `cut0` and batch 1; the streamed documents with `cut5`, batch 32 and `streaming_mode` 1, which sends one chunk per batch of sentences. V5turbo runs 4 flow steps, V5dev 32 with CFG 1.3.
-- **sglang-omni:** `57581cf65` (the head of sgl-project/sglang-omni#5409 at the time), default settings, 32 AR rows.
-- **Mini:** `61f3866`, default settings, 32 AR rows. The later move to Python 3.15 and PyTorch's FA3 wheel, and turning torch.compile off by default, each changed throughput by less than 3% when measured on its own.
-- **Requests:** one client drives all three; for the original a thin adapter maps the speech endpoint onto its own `tts_handle`. The texts are 24 fixed Chinese and English sentences over two reference voices, and the 1k and 10k Chinese documents.
-- **Load:** C is the number of concurrent requests, each on its own connection. sglang-omni and Mini send 48, 96, 192 and 1,024 WAV requests at C1, C8, C32 and C128, the original 24, 48, 96 and 384.
-- **Launches:** every launch starts a fresh server; sglang-omni and Mini twice each, interleaved, the original once.
-
-The original serves one request at a time, so its throughput stays near its C1 value at every C and the queue lengthens its latency instead. It also keeps only the last reference voice and recomputes the reference features whenever a request changes voice.
+One H100 80GB. C is the number of concurrent requests, each on its own connection. sglang-omni and Mini send 48, 96, 192 and 1,024 WAV requests at C1, C8, C32 and C128, the original 24, 48, 96 and 384.
 
 ### Concurrent WAV throughput
 
@@ -111,7 +102,7 @@ Audio seconds per second, original → sglang-omni → Mini; the last column is 
 
 ### Single-request streaming PCM16
 
-Median over the launches, original → sglang-omni → Mini. TTFB is the time to the first audio chunk. The short prompt is one sentence; the 1k and 10k prompts are 1,000- and 10,000-character Chinese documents.
+Median of repeated runs, original → sglang-omni → Mini. TTFB is the time to the first audio chunk. The short prompt is one sentence; the 1k and 10k prompts are 1,000- and 10,000-character Chinese documents.
 
 | Model | Short TTFB ms | 1k TTFB ms | 1k complete s | 10k TTFB ms | 10k complete s |
 |:---|---:|---:|---:|---:|---:|
@@ -130,13 +121,6 @@ Original → sglang-omni → Mini. Startup runs from launch to a healthy server.
 | V2 ProPlus | 15.0 → 82.0 → 18.5 | 2,885 → 8,129 → 8,139 | 10,405 → 11,653 → 11,611 |
 | V5turbo | 14.0 → 77.5 → 22.2 | 3,329 → 7,983 → 8,053 | 9,383 → 10,971 → 10,991 |
 | V5dev | 13.2 → 84.8 → 15.6 | 3,329 → 8,173 → 8,221 | 9,387 → 11,181 → 11,205 |
-
-The original's short TTFB dropped to 0.23-0.29 s (V5dev 1.0 s) when the request followed a short one with the same voice, and was about 1.2 s (V5dev 1.8-2.0 s) right after a document or a change of voice; the table gives the median of three. Its 1k and 10k TTFB is the time to finish the first batch of 32 sentences. Its startup does no warm-up, and its first request took 5-6 s.
-
-### Quality
-
-- **sglang-omni and Mini:** V2 Pro and ProPlus returned byte-identical audio on all 17 streamed probes. V5 samples differ because Mini builds the mel filterbank with torchaudio; on 84 clips per model the Whisper-large-v3 error rate was the same (0.0282 for V5turbo, 0.0295 for V5dev) and speaker similarity moved by 0.0002.
-- **Original:** not scored in this run.
 
 ## Notes
 
