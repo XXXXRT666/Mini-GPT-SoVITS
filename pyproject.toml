@@ -32,7 +32,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-fa3 = ["sgl-fa3; sys_platform == 'linux'"]
+# note (XXXXRT666): flash-attn-3 is only on PyTorch's index; the floor keeps PyPI's 0.0.0 placeholder out.
+fa3 = ["flash-attn-3>=3.0.1; sys_platform == 'linux'"]
 test = ["pytest"]
 
 [project.scripts]

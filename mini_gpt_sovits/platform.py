@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Which accelerated paths this process can take: NVIDIA CUDA, Triton and the optional FlashAttention-3 wheel."""
+"""Which accelerated paths this process can take: NVIDIA CUDA, Triton and PyTorch's optional FlashAttention-3 wheel."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import torch
 
 # note (XXXXRT666): MINI_GPT_SOVITS_DISABLE_TRITON=1 runs the plain PyTorch paths, for a Windows install whose Triton cannot compile.
 HAS_TRITON = importlib.util.find_spec("triton") is not None and os.environ.get("MINI_GPT_SOVITS_DISABLE_TRITON") != "1"
-HAS_FA3_WHEEL = sys.platform == "linux" and importlib.util.find_spec("sgl_fa3") is not None
+HAS_FA3_WHEEL = sys.platform == "linux" and importlib.util.find_spec("flash_attn_interface") is not None
 
 
 class Platform:
@@ -29,7 +29,7 @@ class Platform:
 
     @staticmethod
     def supports_paged_fa3(device: torch.device) -> bool:
-        """FlashAttention-3 from the optional sgl-fa3 wheel (Linux), on SM80-SM90."""
+        """FlashAttention-3 from PyTorch's optional flash-attn-3 wheel (Linux), on SM80-SM90."""
         return (
             device.type == "cuda"
             and HAS_FA3_WHEEL

@@ -25,7 +25,11 @@ pip install -e .
 
 `jieba_fast` and `opencc` build from source, so Windows needs the Microsoft C++ Build Tools and CMake.
 
-On Linux with an SM80 or SM90 GPU, `pip install -e .[fa3]` adds FlashAttention-3 for BERT and the V5 flow model.
+On Linux with an SM80 or SM90 GPU, the `fa3` extra adds FlashAttention-3 for BERT and the V5 flow model. It installs PyTorch's flash-attn-3 wheel, which is only on PyTorch's index; use the index of your PyTorch build's CUDA version: `cu132` for the PyTorch wheels on PyPI, `cu126`, `cu128` or `cu129` for CUDA 12 builds.
+
+```bash
+pip install -e .[fa3] --extra-index-url https://download.pytorch.org/whl/cu132
+```
 
 ### macOS (Apple Silicon)
 

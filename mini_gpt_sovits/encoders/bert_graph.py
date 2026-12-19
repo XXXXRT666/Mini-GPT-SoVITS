@@ -12,7 +12,7 @@ from tokenizers import Tokenizer
 from torch.nn.attention.varlen import varlen_attn
 from transformers import BertModel
 lazy import triton
-lazy from sgl_fa3 import flash_attn_varlen_func
+lazy from flash_attn_interface import flash_attn_varlen_func
 
 from mini_gpt_sovits.attention import CUDNN_ATTENTION_OFF
 from mini_gpt_sovits.platform import current_platform
