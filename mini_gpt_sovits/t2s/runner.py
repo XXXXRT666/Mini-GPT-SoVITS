@@ -342,8 +342,9 @@ class TextToSemanticRunner:
         self.device = device
         is_cuda = device.type == "cuda" and current_platform.is_cuda()
         cuda_graphs = cuda_graphs and is_cuda
-        compile_sampler = compile_sampler and is_cuda
-        if cuda_graphs and model.position_table.dtype == torch.float16:
+        # note (XXXXRT666): Inductor emits Triton kernels on CUDA, so a Windows install without triton-windows runs eager.
+        compile_sampler = compile_sampler and is_cuda and current_platform.has_triton()
+        if cuda_graphs and current_platform.has_triton() and model.position_table.dtype == torch.float16:
             # note (XXXXRT666): graph warmup compiles both post-norm sites with the same FP16 residual rounding as eager.
             model.decode_norm = torch.compile(
                 residual_layer_norm,

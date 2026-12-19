@@ -199,32 +199,31 @@ def create_app(pipeline: Pipeline) -> FastAPI:
             pass
 
         async def events() -> AsyncIterator[tuple[str, object]]:
-            yield first
-            while first[0] != "done":
-                event = await sink.events.get()
+            """The stream's events; a finished or failed stream leaves its outcome for GET /v1/audio/speech/{id}."""
+            event = first
+            while True:
+                kind, value = event
+                if kind == "done":
+                    remember(speech_id, value)
+                elif kind == "error":
+                    logger.error("Streamed request %s failed: %s", speech_id, value)
+                    remember(speech_id, {"finish_reason": "error", "error": {"message": str(value)}})
+                else:
+                    pass
                 yield event
-                if event[0] in ("done", "error"):
+                if kind != "audio":
                     return
                 else:
-                    pass
+                    event = await sink.events.get()
 
         async def audio_body() -> AsyncIterator[bytes]:
-            try:
-                if response_format == "wav":
-                    yield wav_header(sample_rate, 0xFFFFFFFF)
-                else:
-                    pass
-                async for kind, value in events():
-                    if kind == "audio":
-                        yield value.astype("<i2", copy=False).tobytes()
-                    elif kind == "done":
-                        remember(speech_id, value)
-                    else:
-                        logger.error("Streamed request failed: %s", value)
-                        return
-            finally:
-                if not sink.cancelled and first[0] != "done":
-                    pass
+            if response_format == "wav":
+                yield wav_header(sample_rate, 0xFFFFFFFF)
+            else:
+                pass
+            async for kind, value in events():
+                if kind == "audio":
+                    yield value.astype("<i2", copy=False).tobytes()
                 else:
                     pass
 
@@ -233,7 +232,6 @@ def create_app(pipeline: Pipeline) -> FastAPI:
                 if kind == "audio":
                     payload = {"type": "speech.audio.delta", "audio": base64.b64encode(value.astype("<i2", copy=False).tobytes()).decode()}
                 elif kind == "done":
-                    remember(speech_id, value)
                     payload = {"type": "speech.audio.done", **value}
                 else:
                     payload = {"type": "error", "error": {"message": str(value)}}

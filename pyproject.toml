@@ -21,10 +21,11 @@ dependencies = [
     "safetensors",
     "huggingface-hub",
     "numpy",
-    "jieba_fast",
-    "pypinyin",
-    "opencc",
-    "inflect",
+    # note (XXXXRT666): the segmenter and pinyin dictionaries ship inside these packages, so their versions are pinned.
+    "jieba_fast==0.53",
+    "pypinyin==0.55.0",
+    "opencc==1.4.2",
+    "inflect>=7.3.1",
     "fastapi",
     "uvicorn",
 ]

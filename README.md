@@ -2,7 +2,7 @@
 
 A small, fast inference server for [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) on NVIDIA GPUs, for Linux and Windows. It runs the whole model in one process: the text frontend, BERT and the reference encoders, a continuous-batching text-to-semantic decoder with CUDA graphs and Triton kernels, and the SoVITS vocoder, each on its own CUDA stream.
 
-Supported checkpoints: v2, v2Pro, v2ProPlus, v5dev and v5turbo, converted to safetensors:
+Supported checkpoints, converted to safetensors:
 
 | Model | Sample rate |
 | --- | --- |
@@ -18,6 +18,8 @@ Install a CUDA build of PyTorch first ([pytorch.org](https://pytorch.org/get-sta
 ```bash
 pip install -e .
 ```
+
+`jieba_fast` builds from source, so Windows needs the Microsoft C++ Build Tools.
 
 On Linux with an SM80 or SM90 GPU, `pip install -e .[fa3]` adds FlashAttention-3 for BERT and the V5 flow model.
 
