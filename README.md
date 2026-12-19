@@ -17,13 +17,13 @@ Python 3.15 or newer: the package defers optional imports with `lazy import` (PE
 
 ### Linux and Windows
 
-Install the FFmpeg shared libraries, which torchaudio reads audio through ([TorchCodec](https://github.com/pytorch/torchcodec#installing-torchcodec) supports FFmpeg 4 to 9): `apt install ffmpeg`, `conda install -c conda-forge ffmpeg`, or a versioned `shared` build from [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases), with its `bin` folder on `PATH` on Windows or its `lib` folder on `LD_LIBRARY_PATH` on Linux. Then, with [uv](https://docs.astral.sh/uv/):
+Install the FFmpeg shared libraries, which torchaudio reads audio through [TorchCodec](https://github.com/pytorch/torchcodec#installing-torchcodec): `apt install ffmpeg`, `conda install -c conda-forge ffmpeg`, or the FFmpeg 9 shared build for [Windows](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-gpl-shared-9.1.zip) (add its `bin` folder to `PATH`) or [Linux](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-linux64-gpl-shared-9.1.tar.xz) (add its `lib` folder to `LD_LIBRARY_PATH`). Then, with [uv](https://docs.astral.sh/uv/):
 
 ```bash
 uv pip install -e .
 ```
 
-uv installs PyTorch's CUDA 13.2 build, so the NVIDIA driver must support CUDA 13.2. With pip, add PyTorch's index:
+uv installs PyTorch's CUDA 13.2 build, which needs an NVIDIA driver for CUDA 13.0 or newer. With pip, add PyTorch's index:
 
 ```bash
 pip install -e . --extra-index-url https://download.pytorch.org/whl/cu132
