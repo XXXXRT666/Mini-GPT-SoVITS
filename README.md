@@ -13,7 +13,7 @@ Supported checkpoints: v2, v2Pro, v2ProPlus, v5dev and v5turbo, converted to saf
 
 ## Install
 
-Install a CUDA build of PyTorch first ([pytorch.org](https://pytorch.org/get-started/locally/)), then:
+Install a CUDA build of PyTorch first ([pytorch.org](https://pytorch.org/get-started/locally/)) and the FFmpeg shared libraries, which torchaudio reads audio through ([TorchCodec](https://github.com/pytorch/torchcodec#installing-torchcodec): `apt install ffmpeg`, or `conda install -c conda-forge ffmpeg` on Linux and Windows). Then:
 
 ```bash
 pip install -e .

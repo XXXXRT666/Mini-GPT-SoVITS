@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
-import io
 import json
 import logging
 import struct
@@ -16,7 +15,6 @@ from collections.abc import AsyncIterator
 from dataclasses import fields
 
 import numpy as np
-import soundfile
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -81,13 +79,12 @@ def error_response(error: BaseException) -> JSONResponse:
 def warmup_body() -> dict[str, object]:
     """A short request with a synthetic three-second reference, which runs every stage once before the server reports ready."""
     times = np.arange(3 * WARMUP_SAMPLE_RATE) / WARMUP_SAMPLE_RATE
-    tone = 0.2 * np.sin(2 * np.pi * WARMUP_TONE_HZ * times)
-    buffer = io.BytesIO()
-    soundfile.write(buffer, tone, WARMUP_SAMPLE_RATE, format="WAV", subtype="PCM_16")
+    tone = (6553 * np.sin(2 * np.pi * WARMUP_TONE_HZ * times)).astype("<i2").tobytes()
+    wav = wav_header(WARMUP_SAMPLE_RATE, len(tone)) + tone
     return {
         "input": "服务正在准备播放声音。",
         "language": "Chinese",
-        "ref_audio": "data:audio/wav;base64," + base64.b64encode(buffer.getvalue()).decode(),
+        "ref_audio": "data:audio/wav;base64," + base64.b64encode(wav).decode(),
         "ref_text": "一段提示音。",
         "max_new_tokens": 32,
         "seed": 0,
