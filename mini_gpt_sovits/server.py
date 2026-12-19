@@ -1,0 +1,298 @@
+# SPDX-License-Identifier: Apache-2.0
+"""OpenAI-style speech endpoint: POST /v1/audio/speech returns 16-bit mono WAV or PCM, whole or streamed."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import io
+import json
+import logging
+import struct
+import time
+from collections import OrderedDict
+from collections.abc import AsyncIterator
+from dataclasses import fields
+
+import numpy as np
+import soundfile
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+
+from mini_gpt_sovits.pipeline import Pipeline, PipelineOptions
+from mini_gpt_sovits.preprocess import RequestError
+
+logger = logging.getLogger(__name__)
+
+# note (XXXXRT666): finished streams keep their outcome this long for GET /v1/audio/speech/{id}
+OUTCOME_SECONDS = 600
+MAX_OUTCOMES = 4096
+WARMUP_TONE_HZ = 220.0
+WARMUP_SAMPLE_RATE = 16000
+
+
+class AsyncSink:
+    """Carries one request's audio and outcome from the vocoder thread to the event loop."""
+
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        self.loop = loop
+        self.events: asyncio.Queue[tuple[str, object]] = asyncio.Queue()
+        self.cancelled = False
+
+    def put(self, kind: str, value: object) -> None:
+        self.loop.call_soon_threadsafe(self.events.put_nowait, (kind, value))
+
+    def audio(self, samples: np.ndarray, sample_rate: int) -> None:
+        del sample_rate
+        self.put("audio", samples)
+
+    def finish(self, *, prompt_tokens: int, completion_tokens: int, finish_reason: str) -> None:
+        self.put(
+            "done",
+            {
+                "finish_reason": finish_reason,
+                "usage": {
+                    "input_tokens": prompt_tokens,
+                    "output_tokens": completion_tokens,
+                    "total_tokens": prompt_tokens + completion_tokens,
+                },
+            },
+        )
+
+    def fail(self, error: BaseException) -> None:
+        self.put("error", error)
+
+
+def wav_header(sample_rate: int, data_bytes: int) -> bytes:
+    """A 44-byte PCM16 mono header; 0xFFFFFFFF sizes mark a stream of unknown length."""
+    riff = 0xFFFFFFFF if data_bytes == 0xFFFFFFFF else 36 + data_bytes
+    return b"RIFF" + struct.pack("<I", riff) + b"WAVEfmt " + struct.pack(
+        "<IHHIIHH", 16, 1, 1, sample_rate, sample_rate * 2, 2, 16
+    ) + b"data" + struct.pack("<I", data_bytes)
+
+
+def error_response(error: BaseException) -> JSONResponse:
+    status = 400 if isinstance(error, ValueError) else 500
+    return JSONResponse({"error": {"message": str(error)}}, status_code=status)
+
+
+def warmup_body() -> dict[str, object]:
+    """A short request with a synthetic three-second reference, which runs every stage once before the server reports ready."""
+    times = np.arange(3 * WARMUP_SAMPLE_RATE) / WARMUP_SAMPLE_RATE
+    tone = 0.2 * np.sin(2 * np.pi * WARMUP_TONE_HZ * times)
+    buffer = io.BytesIO()
+    soundfile.write(buffer, tone, WARMUP_SAMPLE_RATE, format="WAV", subtype="PCM_16")
+    return {
+        "input": "服务正在准备播放声音。",
+        "language": "Chinese",
+        "ref_audio": "data:audio/wav;base64," + base64.b64encode(buffer.getvalue()).decode(),
+        "ref_text": "一段提示音。",
+        "max_new_tokens": 32,
+        "seed": 0,
+    }
+
+
+def create_app(pipeline: Pipeline) -> FastAPI:
+    app = FastAPI(title="Mini-GPT-SoVITS")
+    outcomes: OrderedDict[str, tuple[float, dict[str, object]]] = OrderedDict()
+    ready = asyncio.Event()
+
+    def remember(speech_id: str, outcome: dict[str, object]) -> None:
+        now = time.monotonic()
+        outcomes[speech_id] = (now, outcome)
+        while outcomes and (
+            len(outcomes) > MAX_OUTCOMES or next(iter(outcomes.values()))[0] < now - OUTCOME_SECONDS
+        ):
+            outcomes.popitem(last=False)
+
+    async def run_warmup() -> None:
+        sink = AsyncSink(asyncio.get_running_loop())
+        pipeline.submit(warmup_body(), sink)
+        while True:
+            kind, value = await sink.events.get()
+            if kind == "error":
+                raise RuntimeError("warmup request failed") from value
+            elif kind == "done":
+                break
+            else:
+                pass
+        ready.set()
+        logger.info("Mini-GPT-SoVITS is ready")
+
+    @app.on_event("startup")
+    async def startup() -> None:
+        pipeline.start()
+        await run_warmup()
+
+    @app.get("/health")
+    async def health() -> Response:
+        return Response(status_code=200 if ready.is_set() else 503)
+
+    @app.get("/v1/audio/speech/{speech_id}")
+    async def speech_outcome(speech_id: str) -> JSONResponse:
+        entry = outcomes.get(speech_id)
+        if entry is None:
+            return JSONResponse({"error": {"message": "unknown speech id"}}, status_code=404)
+        else:
+            return JSONResponse(entry[1])
+
+    @app.post("/v1/audio/speech")
+    async def speech(request: Request) -> Response:
+        try:
+            body = await request.json()
+        except json.JSONDecodeError as error:
+            return error_response(ValueError(f"invalid JSON: {error}"))
+        if not isinstance(body, dict):
+            return error_response(ValueError("the request body must be a JSON object"))
+        else:
+            response_format = body.get("response_format", "wav")
+            stream = body.get("stream", False)
+            stream_format = body.get("stream_format", "audio")
+        if response_format not in ("wav", "pcm"):
+            return error_response(ValueError("response_format must be wav or pcm"))
+        elif stream and stream_format not in ("audio", "sse"):
+            return error_response(ValueError("stream_format must be audio or sse"))
+        else:
+            sink = AsyncSink(asyncio.get_running_loop())
+        try:
+            speech_id = pipeline.submit(body, sink)
+        except RequestError as error:
+            return error_response(error)
+        sample_rate = pipeline.sample_rate
+        if not stream:
+            chunks = []
+            try:
+                while True:
+                    kind, value = await sink.events.get()
+                    if kind == "audio":
+                        chunks.append(value)
+                    elif kind == "error":
+                        return error_response(value)
+                    else:
+                        outcome = value
+                        break
+            except asyncio.CancelledError:
+                sink.cancelled = True
+                pipeline.abort(sink)
+                raise
+            samples = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.int16)
+            data = samples.astype("<i2", copy=False).tobytes()
+            usage = outcome["usage"]
+            headers = {
+                "x-sample-rate": str(sample_rate),
+                "x-finish-reason": outcome["finish_reason"],
+                "x-speech-id": speech_id,
+                **{f"x-{name.replace('_', '-')}": str(value) for name, value in usage.items()},
+            }
+            if response_format == "wav":
+                data = wav_header(sample_rate, len(data)) + data
+                media_type = "audio/wav"
+            else:
+                media_type = "audio/pcm"
+            return Response(data, media_type=media_type, headers=headers)
+        else:
+            pass
+
+        first = await sink.events.get()
+        if first[0] == "error":
+            return error_response(first[1])
+        else:
+            pass
+
+        async def events() -> AsyncIterator[tuple[str, object]]:
+            yield first
+            while first[0] != "done":
+                event = await sink.events.get()
+                yield event
+                if event[0] in ("done", "error"):
+                    return
+                else:
+                    pass
+
+        async def audio_body() -> AsyncIterator[bytes]:
+            try:
+                if response_format == "wav":
+                    yield wav_header(sample_rate, 0xFFFFFFFF)
+                else:
+                    pass
+                async for kind, value in events():
+                    if kind == "audio":
+                        yield value.astype("<i2", copy=False).tobytes()
+                    elif kind == "done":
+                        remember(speech_id, value)
+                    else:
+                        logger.error("Streamed request failed: %s", value)
+                        return
+            finally:
+                if not sink.cancelled and first[0] != "done":
+                    pass
+                else:
+                    pass
+
+        async def sse_body() -> AsyncIterator[bytes]:
+            async for kind, value in events():
+                if kind == "audio":
+                    payload = {"type": "speech.audio.delta", "audio": base64.b64encode(value.astype("<i2", copy=False).tobytes()).decode()}
+                elif kind == "done":
+                    remember(speech_id, value)
+                    payload = {"type": "speech.audio.done", **value}
+                else:
+                    payload = {"type": "error", "error": {"message": str(value)}}
+                yield f"data: {json.dumps(payload)}\n\n".encode()
+
+        async def guarded(body_iterator: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+            try:
+                async for chunk in body_iterator:
+                    yield chunk
+            except (asyncio.CancelledError, GeneratorExit):
+                sink.cancelled = True
+                pipeline.abort(sink)
+                raise
+
+        headers = {
+            "x-sample-rate": str(sample_rate),
+            "x-channels": "1",
+            "x-bit-depth": "16",
+            "x-speech-id": speech_id,
+        }
+        if stream_format == "sse":
+            return StreamingResponse(guarded(sse_body()), media_type="text/event-stream", headers=headers)
+        else:
+            return StreamingResponse(
+                guarded(audio_body()),
+                media_type="audio/wav" if response_format == "wav" else "audio/pcm",
+                headers=headers,
+            )
+
+    return app
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="mini-gpt-sovits", description=__doc__)
+    parser.add_argument("--model", required=True, help="a Hub repository such as XXXXRT/GPT-SoVITS-v2ProPlus, or a local checkpoint directory")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--log-level", default="info")
+    defaults = PipelineOptions()
+    for field in fields(PipelineOptions):
+        default = getattr(defaults, field.name)
+        flag = "--" + field.name.replace("_", "-")
+        if isinstance(default, bool):
+            parser.add_argument(flag, action=argparse.BooleanOptionalAction, default=default)
+        elif field.name in ("vocoder_batch_size", "block_cache_warmup_steps"):
+            parser.add_argument(flag, type=int, default=default)
+        elif field.name == "block_cache_threshold":
+            parser.add_argument(flag, type=float, default=default)
+        else:
+            parser.add_argument(flag, type=type(default), default=default)
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=args.log_level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    options = PipelineOptions(**{field.name: getattr(args, field.name) for field in fields(PipelineOptions)})
+    pipeline = Pipeline(args.model, options)
+    uvicorn.run(create_app(pipeline), host=args.host, port=args.port, log_level=args.log_level)
+
+
+if __name__ == "__main__":
+    main()

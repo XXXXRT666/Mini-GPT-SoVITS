@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mini-gpt-sovits"
+version = "0.1.0"
+description = "Fast GPT-SoVITS inference server for NVIDIA GPUs on Linux and Windows"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.9",
+    "torchaudio>=2.9",
+    "triton>=3.4; sys_platform == 'linux'",
+    "triton-windows>=3.4; sys_platform == 'win32'",
+    "transformers>=5.0",
+    "tokenizers",
+    "safetensors",
+    "huggingface-hub",
+    "numpy",
+    "soundfile",
+    "jieba_fast",
+    "pypinyin",
+    "opencc",
+    "inflect",
+    "fastapi",
+    "uvicorn",
+]
+
+[project.optional-dependencies]
+fa3 = ["sgl-fa3; sys_platform == 'linux'"]
+
+[project.scripts]
+mini-gpt-sovits = "mini_gpt_sovits.server:main"
+
+[tool.setuptools.packages.find]
+include = ["mini_gpt_sovits*"]

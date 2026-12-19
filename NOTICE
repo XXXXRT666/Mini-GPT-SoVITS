@@ -1,0 +1,16 @@
+Mini-GPT-SoVITS
+Copyright 2026 The Mini-GPT-SoVITS Authors
+
+This product is a rewrite of the GPT-SoVITS inference code for serving.
+
+GPT-SoVITS (https://github.com/RVC-Boss/GPT-SoVITS), MIT License,
+Copyright (c) 2024 RVC-Boss. The model architectures, text frontend
+rules and released checkpoints come from GPT-SoVITS.
+
+The GPT-SoVITS serving code of SGLang-Omni
+(https://github.com/sgl-project/sglang-omni), Apache License 2.0,
+is the source of the decoder engine, the CUDA kernels and graphs, and
+the batching policies in this repository.
+
+mini_gpt_sovits/t2s/murmur_hash.py follows SGLang
+(https://github.com/sgl-project/sglang), Apache License 2.0.
