@@ -36,3 +36,9 @@ curl -s http://127.0.0.1:8000/v1/audio/speech -H 'Content-Type: application/json
 ```
 
 `ref_audio` is a path on the server or a base64 `data:` URI, 3-10 seconds long. Set `"stream": true` for 16-bit PCM chunks as each sentence is ready, with `"stream_format": "sse"` for server-sent events.
+
+## Notes
+
+- Requests with `top_p` below 1 decode one step at a time outside the captured multi-step graphs, about ten times slower than the default sampling.
+- If Triton fails to compile on your machine, set `MINI_GPT_SOVITS_DISABLE_TRITON=1` to run the plain PyTorch paths. They are several times slower.
+- `pip install -e .[test]` and `pytest` run the CPU unit tests.

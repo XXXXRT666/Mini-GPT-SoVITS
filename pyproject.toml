@@ -32,9 +32,13 @@ dependencies = [
 
 [project.optional-dependencies]
 fa3 = ["sgl-fa3; sys_platform == 'linux'"]
+test = ["pytest"]
 
 [project.scripts]
 mini-gpt-sovits = "mini_gpt_sovits.server:main"
 
 [tool.setuptools.packages.find]
 include = ["mini_gpt_sovits*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
