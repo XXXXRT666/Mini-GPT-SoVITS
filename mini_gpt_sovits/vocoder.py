@@ -7,7 +7,7 @@ import logging
 import queue
 import threading
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -54,6 +54,10 @@ class AudioSink(Protocol):
     def finish(self, *, prompt_tokens: int, completion_tokens: int, finish_reason: str) -> None: ...
 
     def fail(self, error: BaseException) -> None: ...
+
+    def after_audio_sent(self, callback: Callable[[], None]) -> None:
+        """Run callback once the audio passed so far has left the process."""
+        ...
 
     @property
     def cancelled(self) -> bool: ...
@@ -444,11 +448,11 @@ class Vocoder:
                     request.job.sink.audio(
                         request.trim(samples, first, self.sample_rate), self.sample_rate
                     )
-                    # note (XXXXRT666): wake the CPU frontend only after the first audio leaves, avoiding GIL contention on time to first audio.
+                    # note (XXXXRT666): the CPU frontend holds the GIL for the rest of the document, so it waits until the first audio has been written out.
                     resume = state.resume_frontend
                     state.resume_frontend = None
                     if resume is not None:
-                        resume()
+                        request.job.sink.after_audio_sent(resume)
                     else:
                         pass
                 elif state.stream is not None and prefix:

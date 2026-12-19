@@ -12,7 +12,7 @@ import logging
 import struct
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import fields
 
 import numpy as np
@@ -63,6 +63,19 @@ class AsyncSink:
     def fail(self, error: BaseException) -> None:
         self.put("error", error)
 
+    def after_audio_sent(self, callback: Callable[[], None]) -> None:
+        # note (XXXXRT666): the event loop reaches this entry only after the response has written the audio queued before it.
+        self.put("sent", callback)
+
+    async def next_event(self) -> tuple[str, object]:
+        """The next audio, outcome or error; deferred callbacks run as they are reached."""
+        while True:
+            kind, value = await self.events.get()
+            if kind == "sent":
+                value()
+            else:
+                return kind, value
+
 
 def wav_header(sample_rate: int, data_bytes: int) -> bytes:
     """A 44-byte PCM16 mono header; 0xFFFFFFFF sizes mark a stream of unknown length."""
@@ -109,7 +122,7 @@ def create_app(pipeline: Pipeline) -> FastAPI:
         sink = AsyncSink(asyncio.get_running_loop())
         pipeline.submit(warmup_body(), sink)
         while True:
-            kind, value = await sink.events.get()
+            kind, value = await sink.next_event()
             if kind == "error":
                 raise RuntimeError("warmup request failed") from value
             elif kind == "done":
@@ -166,7 +179,7 @@ def create_app(pipeline: Pipeline) -> FastAPI:
             chunks = []
             try:
                 while True:
-                    kind, value = await sink.events.get()
+                    kind, value = await sink.next_event()
                     if kind == "audio":
                         chunks.append(value)
                     elif kind == "error":
@@ -196,7 +209,7 @@ def create_app(pipeline: Pipeline) -> FastAPI:
         else:
             pass
 
-        first = await sink.events.get()
+        first = await sink.next_event()
         if first[0] == "error":
             return error_response(first[1])
         else:
@@ -218,7 +231,7 @@ def create_app(pipeline: Pipeline) -> FastAPI:
                 if kind != "audio":
                     return
                 else:
-                    event = await sink.events.get()
+                    event = await sink.next_event()
 
         async def audio_body() -> AsyncIterator[bytes]:
             if response_format == "wav":
