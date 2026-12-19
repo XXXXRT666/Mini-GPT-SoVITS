@@ -7,9 +7,9 @@ from dataclasses import dataclass
 
 import torch
 import torch.nn.functional as F
-from torch import nn
 lazy import triton
 
+from mini_gpt_sovits import nn
 from mini_gpt_sovits.utils.channels_last_conv import channels_last_conv1d
 lazy from mini_gpt_sovits.sovits.waveform_triton import (
     conv_post_tanh_kernel,
@@ -280,8 +280,8 @@ def fused_residual_block(
     hidden: torch.Tensor,
     activated: torch.Tensor,
     mask: torch.Tensor | None,
-    dilated: nn.ModuleList,
-    regular: nn.ModuleList,
+    dilated: nn.ModuleList[nn.Conv1d],
+    regular: nn.ModuleList[nn.Conv1d],
     slope: float,
     accumulated: torch.Tensor | None,
     *,

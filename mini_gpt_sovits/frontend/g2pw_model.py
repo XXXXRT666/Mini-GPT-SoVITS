@@ -4,9 +4,9 @@
 from __future__ import annotations
 
 import torch
-from torch import nn
 from transformers import BertConfig, BertModel, BertPreTrainedModel
 
+from mini_gpt_sovits import nn
 from mini_gpt_sovits.encoders.bert_graph import (
     BertGraph,
     FastBertEncoder,

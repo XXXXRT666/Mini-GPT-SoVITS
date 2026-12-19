@@ -10,9 +10,9 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 from safetensors.torch import load_file
-from torch import nn
 from torch.nn.utils.rnn import pad_sequence
 
+from mini_gpt_sovits import nn
 from mini_gpt_sovits.frontend.symbols import SYMBOLS
 from mini_gpt_sovits.sovits.config import (
     SEMANTIC_FRAME_STRIDE,

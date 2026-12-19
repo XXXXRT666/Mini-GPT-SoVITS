@@ -11,7 +11,8 @@ import math
 from pathlib import Path
 
 import torch
-from torch import nn
+
+from mini_gpt_sovits import nn
 
 
 TAGGER_START_CONTEXT = ("-START-", "-START2-")

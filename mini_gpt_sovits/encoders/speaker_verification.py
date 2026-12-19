@@ -13,8 +13,8 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 from safetensors.torch import load_file
-from torch import nn
 
+from mini_gpt_sovits import nn
 from mini_gpt_sovits.utils.audio_features import cached_fbank
 
 

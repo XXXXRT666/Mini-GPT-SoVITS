@@ -13,8 +13,8 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 from safetensors.torch import load_file
-from torch import nn
 
+from mini_gpt_sovits import nn
 from mini_gpt_sovits.attention import CUDNN_ATTENTION_OFF
 from mini_gpt_sovits.hf_config import GPTSoVITSConfig
 from mini_gpt_sovits.t2s.kv_pool import KVPool

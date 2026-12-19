@@ -7,8 +7,8 @@ import math
 
 import torch
 import torch.nn.functional as F
-from torch import nn
 
+from mini_gpt_sovits import nn
 from mini_gpt_sovits.sovits.decoder import (
     frame_mask,
     mask_padding,

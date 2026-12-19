@@ -4,8 +4,8 @@
 from __future__ import annotations
 
 import torch
-from torch import nn
 
+from mini_gpt_sovits import nn
 from mini_gpt_sovits.sovits.decoder import frame_mask, padded_lengths
 from mini_gpt_sovits.sovits.synthesizer import sample_noise
 from mini_gpt_sovits.sovits_v5.block_cache import (

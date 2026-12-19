@@ -7,11 +7,11 @@ from dataclasses import dataclass
 
 import torch
 import torch.nn.functional as F
-from torch import nn
 from torch.nn.attention.varlen import varlen_attn
 lazy import triton
 lazy from flash_attn_interface import flash_attn_varlen_func
 
+from mini_gpt_sovits import nn
 from mini_gpt_sovits.attention import CUDNN_ATTENTION_OFF
 from mini_gpt_sovits.platform import current_platform
 from mini_gpt_sovits.sovits_v5.block_cache import BlockCache
@@ -453,7 +453,7 @@ def run_full_step_graph(
 
 
 def run_graph_blocks(
-    blocks: nn.ModuleList,
+    blocks: nn.ModuleList[DiffusionTransformerBlock],
     workspace: torch.Tensor,
     block_modulations: torch.Tensor,
     rotary_phases: torch.Tensor,

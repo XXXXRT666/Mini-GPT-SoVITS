@@ -7,7 +7,8 @@ import math
 
 import torch
 import torch.nn.functional as F
-from torch import nn
+
+from mini_gpt_sovits import nn
 
 
 STYLE_HIDDEN_CHANNELS = 128

@@ -8,8 +8,8 @@ from math import prod
 
 import torch
 import torch.nn.functional as F
-from torch import nn
 
+from mini_gpt_sovits import nn
 from mini_gpt_sovits.platform import current_platform
 from mini_gpt_sovits.sovits.waveform import (
     WaveformGraph,
@@ -235,6 +235,7 @@ class ResidualBlock(nn.Module):
             for layer in (dilated_convolution, convolution):
                 activated = F.leaky_relu(update, GENERATOR_LEAKY_SLOPE)
                 padding = layer.padding[0]
+                assert isinstance(padding, int)
                 dilation = layer.dilation[0]
                 if dilation == 1:
                     update = (

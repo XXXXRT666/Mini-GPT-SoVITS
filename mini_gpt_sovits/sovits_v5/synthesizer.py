@@ -11,8 +11,8 @@ from pathlib import Path
 
 import torch
 from safetensors.torch import load_file
-from torch import nn
 
+from mini_gpt_sovits import nn
 from mini_gpt_sovits.config import (
     CUDA_V5DEV_FLOW_STEPS,
     DEFAULT_FLOW_STEPS,

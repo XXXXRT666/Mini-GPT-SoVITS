@@ -6,9 +6,9 @@ from __future__ import annotations
 import math
 
 import torch
-from torch import nn
 lazy import triton
 
+from mini_gpt_sovits import nn
 from mini_gpt_sovits.hf_config import GPTSoVITSConfig
 from mini_gpt_sovits.platform import current_platform
 lazy from mini_gpt_sovits.t2s.decode_triton import (

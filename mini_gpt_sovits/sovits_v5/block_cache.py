@@ -8,9 +8,9 @@ from dataclasses import dataclass
 from typing import Literal
 
 import torch
-from torch import nn
 lazy import triton
 
+from mini_gpt_sovits import nn
 from mini_gpt_sovits.platform import current_platform
 lazy from mini_gpt_sovits.sovits_v5.block_cache_triton import (
     cache_rows_kernel,
