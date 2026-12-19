@@ -10,6 +10,7 @@ from torchaudio.functional import melscale_fbanks
 
 from mini_gpt_sovits.sovits.spectrogram import spectrogram
 
+
 MEL_SAMPLE_RATE = 32000
 MEL_CHANNELS = 100
 MEL_FILTER_LENGTH = 1280
@@ -55,6 +56,4 @@ def normalize_mel(log_mel: torch.Tensor) -> torch.Tensor:
 
 def denormalize_mel(normalized_mel: torch.Tensor) -> torch.Tensor:
     """Model-range mels back to natural-log mels for the vocoder."""
-    return (normalized_mel + 1) / 2 * (
-        LOG_MEL_MAXIMUM - LOG_MEL_MINIMUM
-    ) + LOG_MEL_MINIMUM
+    return (normalized_mel + 1) / 2 * (LOG_MEL_MAXIMUM - LOG_MEL_MINIMUM) + LOG_MEL_MINIMUM

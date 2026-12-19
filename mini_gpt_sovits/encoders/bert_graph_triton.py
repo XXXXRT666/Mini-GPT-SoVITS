@@ -23,15 +23,11 @@ def bert_add_layer_norm_kernel(
     valid = columns < HIDDEN_SIZE
     offsets = row_index * HIDDEN_SIZE + columns
     update = tl.load(update_pointer + offsets, mask=valid, other=0.0).to(tl.float32)
-    residual = tl.load(residual_pointer + offsets, mask=valid, other=0.0).to(
-        tl.float32
-    )
+    residual = tl.load(residual_pointer + offsets, mask=valid, other=0.0).to(tl.float32)
     summed = update + residual
     mean = tl.sum(summed, axis=0) / HIDDEN_SIZE
     centered = tl.where(valid, summed - mean, 0.0)
-    inverse_std = tl.rsqrt(
-        tl.sum(centered * centered, axis=0) / HIDDEN_SIZE + EPSILON
-    )
+    inverse_std = tl.rsqrt(tl.sum(centered * centered, axis=0) / HIDDEN_SIZE + EPSILON)
     weight = tl.load(weight_pointer + columns, mask=valid, other=0.0).to(tl.float32)
     bias = tl.load(bias_pointer + columns, mask=valid, other=0.0).to(tl.float32)
     normalized = (centered * inverse_std * weight + bias).to(tl.float16)

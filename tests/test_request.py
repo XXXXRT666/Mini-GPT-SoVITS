@@ -5,6 +5,7 @@ import pytest
 
 from mini_gpt_sovits.preprocess import RequestError, decode_audio_data_uri, parse_request
 
+
 BASE = {"input": "你好。", "ref_audio": "/tmp/reference.wav", "ref_text": "参考文本。"}
 
 

@@ -36,12 +36,10 @@ from mini_gpt_sovits.frontend.chinese_normalization_numbers import (
     verbalize_number,
 )
 
+
 FULL_WIDTH_OFFSET = 0xFEE0
 FULL_WIDTH_LETTERS_TO_ASCII = str.maketrans(
-    {
-        chr(ord(character) + FULL_WIDTH_OFFSET): character
-        for character in string.ascii_letters
-    }
+    {chr(ord(character) + FULL_WIDTH_OFFSET): character for character in string.ascii_letters}
 )
 # note (XXXXRT666): Unicode decimal digits other than 0-9, such as full-width and Arabic-Indic digits; each reads as its ASCII digit.
 NON_ASCII_DIGIT_PATTERN = re.compile(r"[^\D0-9]")
@@ -124,32 +122,20 @@ DATE_PATTERN = re.compile(
 NUMERIC_DATE_PATTERN = re.compile(
     r"(?P<year>\d{4})(?P<separator>[- /.])(?P<month>0[1-9]|1[012])(?P=separator)(?P<day>0[1-9]|[12][0-9]|3[01])"
 )
-CLOCK_TIME_PATTERN = re.compile(
-    r"(?P<hour>[01]?[0-9]|2[0-3]):(?P<minute>[0-5][0-9])(?::(?P<second>[0-5][0-9]))?"
-)
+CLOCK_TIME_PATTERN = re.compile(r"(?P<hour>[01]?[0-9]|2[0-3]):(?P<minute>[0-5][0-9])(?::(?P<second>[0-5][0-9]))?")
 CLOCK_TIME_RANGE_PATTERN = re.compile(
     r"(?P<hour>[01]?[0-9]|2[0-3]):(?P<minute>[0-5][0-9])(?::(?P<second>[0-5][0-9]))?[~-]"
     r"(?P<end_hour>[01]?[0-9]|2[0-3]):(?P<end_minute>[0-5][0-9])(?::(?P<end_second>[0-5][0-9]))?"
 )
 TEMPERATURE_UNIT_TEXT = "°C|℃|度|摄氏度"
-TEMPERATURE_PATTERN = re.compile(
-    rf"(?P<sign>-?)(?P<number>\d+(?:\.\d+)?)(?P<unit>{TEMPERATURE_UNIT_TEXT})"
-)
+TEMPERATURE_PATTERN = re.compile(rf"(?P<sign>-?)(?P<number>\d+(?:\.\d+)?)(?P<unit>{TEMPERATURE_UNIT_TEXT})")
 RANGE_UNIT_TEXT = "|".join(("%", TEMPERATURE_UNIT_TEXT, *MEASURE_UNIT_WORDS))
-UNIT_RANGE_PATTERN = re.compile(
-    rf"(?:{NUMBER_TEXT})(?:{RANGE_UNIT_TEXT})~(?:{NUMBER_TEXT})(?:{RANGE_UNIT_TEXT})"
-)
-MOBILE_NUMBER_PATTERN = re.compile(
-    r"(?<!\d)(?:\+?86 ?)?1(?:[38]\d|5[0-35-9]|7[678]|9[89])\d{8}(?!\d)"
-)
-LANDLINE_NUMBER_PATTERN = re.compile(
-    r"(?<!\d)(?:0(?:10|2[1-3]|[3-9]\d{2})-?)?[1-9]\d{6,7}(?!\d)"
-)
+UNIT_RANGE_PATTERN = re.compile(rf"(?:{NUMBER_TEXT})(?:{RANGE_UNIT_TEXT})~(?:{NUMBER_TEXT})(?:{RANGE_UNIT_TEXT})")
+MOBILE_NUMBER_PATTERN = re.compile(r"(?<!\d)(?:\+?86 ?)?1(?:[38]\d|5[0-35-9]|7[678]|9[89])\d{8}(?!\d)")
+LANDLINE_NUMBER_PATTERN = re.compile(r"(?<!\d)(?:0(?:10|2[1-3]|[3-9]\d{2})-?)?[1-9]\d{6,7}(?!\d)")
 SERVICE_NUMBER_PATTERN = re.compile(r"400-?\d{3}-?\d{4}")
 CURRENCY_WORDS = {"¥": "元", "￥": "元", "$": "美元", "€": "欧元", "£": "英镑"}
-CURRENCY_AMOUNT_PATTERN = re.compile(
-    r"(?P<symbol>[¥￥$€£])(?P<number>\d+(?:\.\d+)?)(?P<unit>元|块|美元|欧元|英镑)?"
-)
+CURRENCY_AMOUNT_PATTERN = re.compile(r"(?P<symbol>[¥￥$€£])(?P<number>\d+(?:\.\d+)?)(?P<unit>元|块|美元|欧元|英镑)?")
 
 
 def fold_to_ascii_digit(match: re.Match[str]) -> str:
@@ -158,11 +144,7 @@ def fold_to_ascii_digit(match: re.Match[str]) -> str:
 
 def read_date(match: re.Match[str]) -> str:
     month_words = f"{verbalize_cardinal(match['month'])}月" if match["month"] else ""
-    day_words = (
-        f"{verbalize_cardinal(match['day'])}{match['day_suffix']}"
-        if match["day"]
-        else ""
-    )
+    day_words = f"{verbalize_cardinal(match['day'])}{match['day_suffix']}" if match["day"] else ""
     return f"{verbalize_digits(match['year'])}年{month_words}{day_words}"
 
 
@@ -178,9 +160,7 @@ def verbalize_clock_field(two_digits: str) -> str:
     return leading_zero_words + verbalize_cardinal(two_digits.lstrip("0"))
 
 
-def verbalize_clock_time(
-    hour_digits: str, minute_digits: str, second_digits: str | None
-) -> str:
+def verbalize_clock_time(hour_digits: str, minute_digits: str, second_digits: str | None) -> str:
     """Read a clock time such as 8:05:30; minute 30 reads as 半."""
     words = f"{verbalize_cardinal(hour_digits)}点"
     if not minute_digits.lstrip("0"):
@@ -202,9 +182,7 @@ def read_clock_time(match: re.Match[str]) -> str:
 
 def read_clock_time_range(match: re.Match[str]) -> str:
     start_words = verbalize_clock_time(match["hour"], match["minute"], match["second"])
-    end_words = verbalize_clock_time(
-        match["end_hour"], match["end_minute"], match["end_second"]
-    )
+    end_words = verbalize_clock_time(match["end_hour"], match["end_minute"], match["end_second"])
     return f"{start_words}至{end_words}"
 
 
@@ -219,16 +197,11 @@ def read_temperature(match: re.Match[str]) -> str:
 
 
 def read_mobile_number(match: re.Match[str]) -> str:
-    return "，".join(
-        verbalize_digits(part, read_one_as_yao=True)
-        for part in match[0].strip("+").split()
-    )
+    return "，".join(verbalize_digits(part, read_one_as_yao=True) for part in match[0].strip("+").split())
 
 
 def read_landline_number(match: re.Match[str]) -> str:
-    return "，".join(
-        verbalize_digits(part, read_one_as_yao=True) for part in match[0].split("-")
-    )
+    return "，".join(verbalize_digits(part, read_one_as_yao=True) for part in match[0].split("-"))
 
 
 def read_currency_amount(match: re.Match[str]) -> str:
@@ -237,9 +210,7 @@ def read_currency_amount(match: re.Match[str]) -> str:
     return f"{verbalize_number(match['number'])}{unit_words}"
 
 
-def normalize_chinese_sentences(
-    text: str, traditional_to_simplified: OpenCC
-) -> list[str]:
+def normalize_chinese_sentences(text: str, traditional_to_simplified: OpenCC) -> list[str]:
     """Splits text into sentences and writes every number, date, unit and symbol in them in simplified Chinese characters."""
     text = text.translate(SPLIT_REMOVED_CHARACTERS)
     text = SENTENCE_END_PATTERN.sub(r"\g<0>\n", text).strip()

@@ -27,14 +27,10 @@ class G2PWModel(BertPreTrainedModel):
         self.bert = BertModel(config, add_pooling_layer=False)
         self.graphs: list[BertGraph] = []
         self.fast_encoder: FastBertEncoder | None = None
-        self.pos_classifier = nn.Linear(
-            config.hidden_size, config.num_part_of_speech_tags
-        )
+        self.pos_classifier = nn.Linear(config.hidden_size, config.num_part_of_speech_tags)
         self.classifier = nn.Linear(config.hidden_size, config.num_pronunciation_labels)
         self.descriptor_bias = nn.Embedding(1, config.num_pronunciation_labels)
-        self.char_descriptor = nn.Embedding(
-            config.num_characters, config.num_pronunciation_labels
-        )
+        self.char_descriptor = nn.Embedding(config.num_characters, config.num_pronunciation_labels)
         self.second_order_descriptor = nn.Embedding(
             config.num_characters * config.num_part_of_speech_tags,
             config.num_pronunciation_labels,
@@ -59,17 +55,12 @@ class G2PWModel(BertPreTrainedModel):
         label_affinities = (
             self.descriptor_bias.weight[0]
             + self.char_descriptor(query_character_ids)
-            + self.second_order_descriptor(
-                query_character_ids * self.num_part_of_speech_tags
-                + part_of_speech_tag_ids
-            )
+            + self.second_order_descriptor(query_character_ids * self.num_part_of_speech_tags + part_of_speech_tag_ids)
         )
         # note (XXXXRT666): float32 keeps the weights of unlikely labels from underflowing to zero in half precision.
         label_weights = candidate_label_masks * torch.sigmoid(label_affinities.float())
         logits = self.classifier(query_hidden_states).float()
-        weighted_scores = (
-            torch.exp(logits - logits.amax(dim=-1, keepdim=True)) * label_weights
-        )
+        weighted_scores = torch.exp(logits - logits.amax(dim=-1, keepdim=True)) * label_weights
         return weighted_scores.argmax(dim=-1)
 
     def forward(
@@ -85,10 +76,6 @@ class G2PWModel(BertPreTrainedModel):
 
         candidate_label_masks is [queries, labels] bool: the labels each query's character can take.
         """
-        hidden_states = bert_hidden_states(
-            self.bert, self.graphs, input_ids, attention_mask
-        )
+        hidden_states = bert_hidden_states(self.bert, self.graphs, input_ids, attention_mask)
         query_hidden_states = hidden_states[text_indices, query_token_positions]
-        return self.classify_hidden_states(
-            query_hidden_states, query_character_ids, candidate_label_masks
-        )
+        return self.classify_hidden_states(query_hidden_states, query_character_ids, candidate_label_masks)

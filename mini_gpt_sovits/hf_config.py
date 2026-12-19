@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from transformers import PretrainedConfig
 
+
 MODEL_TYPE = "gpt_sovits"
 ARCHITECTURE = "GPTSoVITSTextToSemanticModel"
 # note (XXXXRT666): 60 s of speech at 25 semantic tokens a second

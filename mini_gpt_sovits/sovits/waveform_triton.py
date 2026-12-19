@@ -104,11 +104,7 @@ def narrow_convolution_kernel(
                 mask=(frame[:, None] >= 0) & (frame[:, None] < frames),
                 other=0.0,
             )
-            weights = tl.load(
-                weight
-                + (tap * COLUMNS + column[:, None]) * COLUMNS
-                + column[None, :]
-            )
+            weights = tl.load(weight + (tap * COLUMNS + column[:, None]) * COLUMNS + column[None, :])
             sums = tl.dot(values, weights, sums)
     elif MODE == 1:
         row_base = (row[:, None] - half_taps * dilation) * CHANNELS
@@ -137,11 +133,7 @@ def narrow_convolution_kernel(
         for start in tl.static_range(0, total_k, TILE):
             inner = start + tl.arange(0, TILE)
             if DILATED:
-                source = (
-                    row_base
-                    + inner[None, :]
-                    + (inner[None, :] // CHANNELS) * CHANNELS * (dilation - 1)
-                )
+                source = row_base + inner[None, :] + (inner[None, :] // CHANNELS) * CHANNELS * (dilation - 1)
             else:
                 source = row_base + inner[None, :]
             source = tl.max_contiguous(tl.multiple_of(source, (1, 8)), (1, 8))
@@ -160,10 +152,7 @@ def narrow_convolution_kernel(
     if USE_VALID_LENGTHS:
         keep = row < valid_len
     else:
-        keep = (
-            tl.load(mask + batch * mask_pitch + row, mask=row < frames, other=0.0)
-            != 0.0
-        )
+        keep = tl.load(mask + batch * mask_pitch + row, mask=row < frames, other=0.0) != 0.0
     biases = tl.load(bias + column, mask=column < CHANNELS, other=0.0)
     update = (sums.to(tl.float16) + biases[None, :]).to(tl.float16)
     update = tl.where(keep[:, None], update, 0.0).to(tl.float16)
@@ -171,9 +160,7 @@ def narrow_convolution_kernel(
         skip = tl.load(residual + offset, mask=inside, other=0.0)
         update = (update + skip).to(tl.float16)
         if ACCUMULATE:
-            update = (update + tl.load(total + offset, mask=inside, other=0.0)).to(
-                tl.float16
-            )
+            update = (update + tl.load(total + offset, mask=inside, other=0.0)).to(tl.float16)
         else:
             pass
         if APPLY_OUTPUT_SCALE:
@@ -237,9 +224,7 @@ def residual_activation_kernel(
     if USE_VALID_LENGTHS:
         keep = inside & (frame < tl.load(valid_lengths + batch))
     else:
-        keep = (
-            tl.load(mask + batch * mask_pitch + frame, mask=inside, other=0.0) != 0
-        )
+        keep = tl.load(mask + batch * mask_pitch + frame, mask=inside, other=0.0) != 0
     shifted = positions - left * CHANNELS
     value = tl.load(update + batch * input_pitch + shifted, mask=inside, other=0.0)
     # note (XXXXRT666): keep both rounding points of cuDNN bias addition followed by the masked residual.
@@ -250,9 +235,7 @@ def residual_activation_kernel(
         skip = tl.load(residual + offset, mask=inside, other=0.0)
         value = (value + skip).to(value.dtype)
         if ACCUMULATE:
-            value = (value + tl.load(total + offset, mask=inside, other=0.0)).to(
-                value.dtype
-            )
+            value = (value + tl.load(total + offset, mask=inside, other=0.0)).to(value.dtype)
         else:
             pass
         if APPLY_OUTPUT_SCALE:
@@ -316,9 +299,7 @@ def conv_post_tanh_kernel(
             mask=frame_valid[:, None] & column_valid[None, :],
             other=0.0,
         ).to(tl.float32)
-        weights = tl.load(
-            weight + tap * CHANNELS + column, mask=column_valid, other=0.0
-        ).to(tl.float32)
+        weights = tl.load(weight + tap * CHANNELS + column, mask=column_valid, other=0.0).to(tl.float32)
         accumulator += tl.sum(values * weights[None, :], axis=1)
     if HAS_BIAS:
         accumulator += tl.load(bias).to(tl.float32)

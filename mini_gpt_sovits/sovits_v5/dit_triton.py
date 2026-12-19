@@ -21,20 +21,14 @@ def rotary_kernel(
     frames = tl.program_id(0) * TILE + elements // (HEAD * 2)
     channel = elements % HEAD
     # note (XXXXRT666): the checkpoint rotates just the first Q and K heads, so leave V and the rest of each projection in place.
-    offsets = (
-        (batch * FRAMES + frames) * (WIDTH * 3)
-        + (elements // HEAD % 2) * WIDTH
-        + channel
-    )
+    offsets = (batch * FRAMES + frames) * (WIDTH * 3) + (elements // HEAD % 2) * WIDTH + channel
     valid = frames < FRAMES
     values = tl.load(projected + offsets, mask=valid, other=0.0).to(tl.float32)
     angles = tl.load(phases + frames * HEAD + channel, mask=valid, other=0.0)
     real, imag = tl.split(tl.reshape(values, (TILE * HEAD, 2)))
     cosine, sine = tl.split(tl.reshape(angles, (TILE * HEAD, 2)))
     rotated = tl.join(real * cosine - imag * sine, real * sine + imag * cosine)
-    tl.store(
-        projected + offsets, tl.reshape(rotated, (TILE * HEAD * 2,)), mask=valid
-    )
+    tl.store(projected + offsets, tl.reshape(rotated, (TILE * HEAD * 2,)), mask=valid)
 
 
 @triton.jit

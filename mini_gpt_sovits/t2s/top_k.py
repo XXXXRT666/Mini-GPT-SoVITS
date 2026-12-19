@@ -4,9 +4,10 @@
 from __future__ import annotations
 
 import torch
-
 lazy import triton
+
 lazy from mini_gpt_sovits.t2s.top_k_triton import draw_top_k_kernel
+
 
 TOP_K_LIMIT = 16
 SEMANTIC_VOCAB_SIZE = 1025

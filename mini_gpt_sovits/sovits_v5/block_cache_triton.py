@@ -70,9 +70,7 @@ def cache_rows_kernel(
     valid = (row[:, None] < rows) & (sample[None, :] < samples)
     offsets = row[:, None] * samples + sample[None, :]
     delta = tl.sum(tl.load(partials + offsets, mask=valid, other=0.0), axis=1)
-    norm = tl.sum(
-        tl.load(partials + rows * samples + offsets, mask=valid, other=0.0), axis=1
-    )
+    norm = tl.sum(tl.load(partials + rows * samples + offsets, mask=valid, other=0.0), axis=1)
     reuse = delta / (norm + EPSILON) < threshold
     tl.store(decisions + row, reuse, mask=row < rows)
     count = tl.cumsum((~reuse).to(tl.int32), axis=0)

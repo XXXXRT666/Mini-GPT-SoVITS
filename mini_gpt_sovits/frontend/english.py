@@ -24,6 +24,7 @@ from mini_gpt_sovits.frontend.english_normalization import (
 )
 from mini_gpt_sovits.frontend.symbols import SYMBOL_TO_ID, UNKNOWN_SYMBOL
 
+
 logger = logging.getLogger(__name__)
 
 CMU_DICTIONARY_FILE = "english_cmudict.json"
@@ -78,21 +79,15 @@ class EnglishGraphemeToPhoneme:
         )
         self.homographs: dict[str, Homograph] = {
             word: Homograph(**fields)
-            for word, fields in json.loads(
-                (asset_dir / HOMOGRAPH_FILE).read_text(encoding="utf-8")
-            ).items()
+            for word, fields in json.loads((asset_dir / HOMOGRAPH_FILE).read_text(encoding="utf-8")).items()
         }
-        self.part_of_speech_tagger = PerceptronPartOfSpeechTagger(
-            asset_dir / PART_OF_SPEECH_TAGGER_FILE
-        )
+        self.part_of_speech_tagger = PerceptronPartOfSpeechTagger(asset_dir / PART_OF_SPEECH_TAGGER_FILE)
         self.word_segmenter = WordSegmenter(
             unigram_path=asset_dir / WORD_UNIGRAM_FILE,
             bigram_path=asset_dir / WORD_BIGRAM_FILE,
         )
         self.phoneme_predictor = OutOfVocabularyPredictor()
-        self.phoneme_predictor.load_state_dict(
-            load_file(asset_dir / PHONEME_PREDICTOR_FILE)
-        )
+        self.phoneme_predictor.load_state_dict(load_file(asset_dir / PHONEME_PREDICTOR_FILE))
         self.phoneme_predictor.eval()
         self.predicted_pronunciations: dict[str, list[str]] = {}
 
@@ -105,12 +100,10 @@ class EnglishGraphemeToPhoneme:
 
         Callers prefix "," when fewer than four phones come back (TextFrontend.process does this).
         """
-        assert (
-            NORMALIZED_TEXT_PATTERN.fullmatch(normalized_text) is not None
-        ), f"text is not normalized: {normalized_text!r}"
-        words = WORD_PATTERN.findall(
-            REPEATED_SYMBOL_PATTERN.sub(r"\1\1\1", normalized_text)
+        assert NORMALIZED_TEXT_PATTERN.fullmatch(normalized_text) is not None, (
+            f"text is not normalized: {normalized_text!r}"
         )
+        words = WORD_PATTERN.findall(REPEATED_SYMBOL_PATTERN.sub(r"\1\1\1", normalized_text))
         # note (XXXXRT666): POS tags are consulted only for homographs, so skip tagging when none appear.
         if any(word.lower() in self.homographs for word in words):
             tags = self.part_of_speech_tagger.tag(words)
@@ -127,9 +120,7 @@ class EnglishGraphemeToPhoneme:
                 unfiltered_phones.extend(self.pronunciations[lowercase_word])
             elif lowercase_word in self.homographs:
                 homograph = self.homographs[lowercase_word]
-                if tag.startswith(homograph.part_of_speech) or (
-                    homograph.part_of_speech.startswith(tag)
-                ):
+                if tag.startswith(homograph.part_of_speech) or (homograph.part_of_speech.startswith(tag)):
                     unfiltered_phones.extend(homograph.tagged_pronunciation)
                 else:
                     unfiltered_phones.extend(homograph.other_pronunciation)
@@ -144,9 +135,7 @@ class EnglishGraphemeToPhoneme:
             elif phone == "'":
                 phones.append("-")
             else:
-                logger.debug(
-                    f"Dropping English phone outside the symbol table: {phone!r}"
-                )
+                logger.debug(f"Dropping English phone outside the symbol table: {phone!r}")
         return phones
 
     def look_up(self, word: str) -> list[str]:

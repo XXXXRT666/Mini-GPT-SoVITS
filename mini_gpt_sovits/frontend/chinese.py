@@ -42,6 +42,7 @@ from mini_gpt_sovits.frontend.tone_sandhi import (
     merge_for_tone_sandhi,
 )
 
+
 PINYIN_TO_PHONES_FILE = "chinese_pinyin_to_phones.json"
 POLYPHONIC_WORDS_FILE = "chinese_polyphonic_words.json"
 
@@ -59,15 +60,11 @@ PUNCTUATION_REPLACEMENTS = {
     "~": "…",
     "～": "…",
 }
-PUNCTUATION_REPLACEMENT_PATTERN = re.compile(
-    "|".join(re.escape(mark) for mark in PUNCTUATION_REPLACEMENTS)
-)
+PUNCTUATION_REPLACEMENT_PATTERN = re.compile("|".join(re.escape(mark) for mark in PUNCTUATION_REPLACEMENTS))
 NON_CHINESE_PATTERN = re.compile(rf"[^\u4e00-\u9fa5{PUNCTUATION_CLASS}]+")
 SENTENCE_SPLIT_PATTERN = re.compile(rf"(?<=[{PUNCTUATION_CLASS}])")
 
-MUST_ERHUA_WORDS = frozenset(
-    "小院儿 胡同儿 范儿 老汉儿 撒欢儿 寻老礼儿 妥妥儿 媳妇儿".split()
-)
+MUST_ERHUA_WORDS = frozenset("小院儿 胡同儿 范儿 老汉儿 撒欢儿 寻老礼儿 妥妥儿 媳妇儿".split())
 NOT_ERHUA_WORDS = frozenset(
     (
         "虐儿 为儿 护儿 瞒儿 救儿 替儿 有儿 一儿 我儿 俺儿 妻儿 拐儿 聋儿 乞儿 患儿 "
@@ -102,20 +99,12 @@ class FastChinesePOSTokenizer:
         base_tokenizer = POSTokenizer(word_tokenizer)
         self.word_tag_table: dict[str, str] = base_tokenizer.word_tag_tab
         # note (XXXXRT666): descending state order makes numpy argmax break ties toward the larger state tuple, matching Python max.
-        self.states_descending: tuple[tuple[str, str], ...] = tuple(
-            sorted(trans_P.keys(), reverse=True)
-        )
+        self.states_descending: tuple[tuple[str, str], ...] = tuple(sorted(trans_P.keys(), reverse=True))
         state_count = len(self.states_descending)
-        state_to_index = {
-            state: index for index, state in enumerate(self.states_descending)
-        }
+        state_to_index = {state: index for index, state in enumerate(self.states_descending)}
         self.all_state_indices = np.arange(state_count, dtype=np.int32)
-        self.start_probabilities = np.array(
-            [start_P[state] for state in self.states_descending], dtype=np.float64
-        )
-        self.transition_matrix = np.full(
-            (state_count, state_count), MIN_INF, dtype=np.float64
-        )
+        self.start_probabilities = np.array([start_P[state] for state in self.states_descending], dtype=np.float64)
+        self.transition_matrix = np.full((state_count, state_count), MIN_INF, dtype=np.float64)
         self.has_outgoing_transitions = np.zeros(state_count, dtype=bool)
         self.transition_mask = np.zeros((state_count, state_count), dtype=bool)
         for source_state, outgoing in trans_P.items():
@@ -129,9 +118,7 @@ class FastChinesePOSTokenizer:
             else:
                 pass
         self.character_state_indices: dict[str, np.ndarray] = {
-            character: np.array(
-                sorted(state_to_index[state] for state in states), dtype=np.int32
-            )
+            character: np.array(sorted(state_to_index[state] for state in states), dtype=np.int32)
             for character, states in char_state_tab_P.items()
         }
         self.character_emissions: dict[str, dict[int, float]] = {}
@@ -173,12 +160,9 @@ class FastChinesePOSTokenizer:
             pass
         length = len(characters)
         first_character = characters[0]
-        previous_indices = self.character_state_indices.get(
-            first_character, self.all_state_indices
-        )
+        previous_indices = self.character_state_indices.get(first_character, self.all_state_indices)
         previous_scores = (
-            self.start_probabilities[previous_indices]
-            + self.emission_vector(first_character)[previous_indices]
+            self.start_probabilities[previous_indices] + self.emission_vector(first_character)[previous_indices]
         )
         backpointers: list[np.ndarray | None] = [None] * length
         state_sets: list[np.ndarray] = [previous_indices]
@@ -188,9 +172,7 @@ class FastChinesePOSTokenizer:
             valid_previous = previous_indices[outgoing_mask]
             valid_scores = previous_scores[outgoing_mask]
             reachable_mask = self.transition_mask[valid_previous].any(axis=0)
-            candidate_indices = self.character_state_indices.get(
-                character, self.all_state_indices
-            )
+            candidate_indices = self.character_state_indices.get(character, self.all_state_indices)
             observed_indices = candidate_indices[reachable_mask[candidate_indices]]
             if observed_indices.size == 0:
                 observed_indices = np.flatnonzero(reachable_mask)
@@ -200,13 +182,9 @@ class FastChinesePOSTokenizer:
                     pass
             else:
                 pass
-            sub_transitions = self.transition_matrix[
-                np.ix_(valid_previous, observed_indices)
-            ]
+            sub_transitions = self.transition_matrix[np.ix_(valid_previous, observed_indices)]
             emission_values = self.emission_vector(character)[observed_indices]
-            scores = (valid_scores[:, None] + sub_transitions) + emission_values[
-                None, :
-            ]
+            scores = (valid_scores[:, None] + sub_transitions) + emission_values[None, :]
             best_positions = scores.argmax(axis=0)
             previous_scores = scores[best_positions, np.arange(observed_indices.size)]
             backpointers[step] = valid_previous[best_positions]
@@ -216,15 +194,11 @@ class FastChinesePOSTokenizer:
         current_position = int(previous_scores.argmax())
         route: list[tuple[str, str]] = [("", "")] * length
         for step in range(length - 1, 0, -1):
-            route[step] = self.states_descending[
-                int(state_sets[step][current_position])
-            ]
+            route[step] = self.states_descending[int(state_sets[step][current_position])]
             step_backpointers = backpointers[step]
             assert step_backpointers is not None
             previous_state_id = int(step_backpointers[current_position])
-            current_position = int(
-                np.searchsorted(state_sets[step - 1], previous_state_id)
-            )
+            current_position = int(np.searchsorted(state_sets[step - 1], previous_state_id))
         route[0] = self.states_descending[int(state_sets[0][current_position])]
 
         words: list[TaggedWord] = []
@@ -286,18 +260,12 @@ class FastChinesePOSTokenizer:
             else:
                 if buffer:
                     if len(buffer) == 1:
-                        output.append(
-                            TaggedWord(buffer, word_tag_table.get(buffer, "x"))
-                        )
+                        output.append(TaggedWord(buffer, word_tag_table.get(buffer, "x")))
                     elif not word_frequencies.get(buffer):
                         self.cut_detail(buffer, output)
                     else:
                         for character in buffer:
-                            output.append(
-                                TaggedWord(
-                                    character, word_tag_table.get(character, "x")
-                                )
-                            )
+                            output.append(TaggedWord(character, word_tag_table.get(character, "x")))
                     buffer = ""
                 else:
                     pass
@@ -310,9 +278,7 @@ class FastChinesePOSTokenizer:
                 self.cut_detail(buffer, output)
             else:
                 for character in buffer:
-                    output.append(
-                        TaggedWord(character, word_tag_table.get(character, "x"))
-                    )
+                    output.append(TaggedWord(character, word_tag_table.get(character, "x")))
         else:
             pass
 
@@ -373,9 +339,7 @@ class ChineseGraphemeToPhoneme:
         )
         # note (XXXXRT666): initialize() writes a cache file into the temp dir and logs to stderr.
         word_tokenizer = jieba_fast.Tokenizer()
-        word_tokenizer.FREQ, word_tokenizer.total = word_tokenizer.gen_pfdict(
-            word_tokenizer.get_dict_file()
-        )
+        word_tokenizer.FREQ, word_tokenizer.total = word_tokenizer.gen_pfdict(word_tokenizer.get_dict_file())
         word_tokenizer.initialized = True
         self.part_of_speech_tokenizer = FastChinesePOSTokenizer(word_tokenizer)
         self.tone_sandhi = ToneSandhi(word_tokenizer=word_tokenizer)
@@ -383,9 +347,7 @@ class ChineseGraphemeToPhoneme:
     def normalize(self, text: str) -> str:
         """Returns the text read out in Chinese characters plus the phone punctuation marks."""
         normalized_text = ""
-        for sentence in normalize_chinese_sentences(
-            text, self.traditional_to_simplified
-        ):
+        for sentence in normalize_chinese_sentences(text, self.traditional_to_simplified):
             sentence = sentence.replace("嗯", "恩").replace("呣", "母")
             sentence = PUNCTUATION_REPLACEMENT_PATTERN.sub(
                 lambda match: PUNCTUATION_REPLACEMENTS[match.group()], sentence
@@ -418,22 +380,14 @@ class ChineseGraphemeToPhoneme:
             finals: list[str] = []
             tagged_words = self.part_of_speech_tokenizer.cut_tagged_words(segment)
             word_start = 0
-            for word, part_of_speech in merge_for_tone_sandhi(
-                tagged_words, dictionary_finals
-            ):
+            for word, part_of_speech in merge_for_tone_sandhi(tagged_words, dictionary_finals):
                 word_end = word_start + len(word)
                 if word in self.polyphonic_words:
                     word_pinyins = list(self.polyphonic_words[word])
                 else:
                     word_pinyins = [
-                        (
-                            self.polyphonic_words[character][0]
-                            if character in self.polyphonic_words
-                            else pinyin
-                        )
-                        for character, pinyin in zip(
-                            word, segment_pinyins[word_start:word_end]
-                        )
+                        (self.polyphonic_words[character][0] if character in self.polyphonic_words else pinyin)
+                        for character, pinyin in zip(word, segment_pinyins[word_start:word_end])
                     ]
                 word_start = word_end
                 word_initials: list[str] = []
@@ -447,9 +401,7 @@ class ChineseGraphemeToPhoneme:
                     else:
                         word_initials.append(pinyin)
                         word_finals.append(pinyin)
-                word_finals = self.tone_sandhi.modified_tone(
-                    word, part_of_speech, word_finals
-                )
+                word_finals = self.tone_sandhi.modified_tone(word, part_of_speech, word_finals)
                 initials += word_initials
                 if word[-1] == "儿":
                     finals += merge_erhua(word, part_of_speech, word_finals)

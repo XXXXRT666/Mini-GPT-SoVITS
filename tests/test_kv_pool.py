@@ -5,7 +5,16 @@ from mini_gpt_sovits.t2s.kv_pool import PADDING_SLOT, KVPool
 
 
 def make_pool() -> KVPool:
-    return KVPool(layers=2, heads=2, head_dim=4, slots=10, rows=3, context_length=8, dtype=torch.float16, device=torch.device("cpu"))
+    return KVPool(
+        layers=2,
+        heads=2,
+        head_dim=4,
+        slots=10,
+        rows=3,
+        context_length=8,
+        dtype=torch.float16,
+        device=torch.device("cpu"),
+    )
 
 
 def test_slots_skip_padding_and_round_trip() -> None:

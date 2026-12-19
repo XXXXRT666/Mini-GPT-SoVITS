@@ -32,6 +32,7 @@ from mini_gpt_sovits.sovits_v5.mel import (
 from mini_gpt_sovits.sovits_v5.synthesizer import SoVITSV5Config
 from mini_gpt_sovits.utils.audio import load_audio
 
+
 HUBERT_SAMPLE_RATE = 16000
 MIN_REFERENCE_SECONDS = 3.0
 MAX_REFERENCE_SECONDS = 10.0
@@ -47,17 +48,13 @@ MAX_CACHED_RESAMPLERS = 8
 
 
 @functools.lru_cache(maxsize=MAX_CACHED_RESAMPLERS)
-def windowed_sinc_resampler(
-    source_rate: int, target_rate: int, device: torch.device
-) -> torchaudio.transforms.Resample:
+def windowed_sinc_resampler(source_rate: int, target_rate: int, device: torch.device) -> torchaudio.transforms.Resample:
     """Default torchaudio Resample module; its kernel is built in float64 and stored as float32."""
     return torchaudio.transforms.Resample(source_rate, target_rate).to(device)
 
 
 @functools.lru_cache(maxsize=MAX_CACHED_RESAMPLERS)
-def hubert_resampler(
-    source_rate: int, device: torch.device
-) -> torchaudio.transforms.Resample:
+def hubert_resampler(source_rate: int, device: torch.device) -> torchaudio.transforms.Resample:
     """Kaiser-windowed sinc Resample module from source_rate to the 16 kHz HuBERT rate."""
     return torchaudio.transforms.Resample(
         source_rate,
@@ -114,9 +111,7 @@ class ReferenceEncoder:
         dtype: torch.dtype,
     ) -> ReferenceEncoder:
         """HuBERT, the SoVITS semantic codec and, for v2Pro and v2ProPlus, speaker verification; dtype is HuBERT's and speaker verification's."""
-        hubert = HubertModel.from_pretrained(
-            checkpoint_directory / "hubert", dtype=dtype
-        )
+        hubert = HubertModel.from_pretrained(checkpoint_directory / "hubert", dtype=dtype)
         with torch.device("meta"):
             semantic_codec = SemanticCodec()
         # note (XXXXRT666): only the codec's tensors are read, the decoder's belong to the vocoder stage; V5 stores them in float16, and the codec runs in float32
@@ -126,16 +121,10 @@ class ReferenceEncoder:
             device=str(device),
         ) as sovits_weights:
             semantic_codec.load_state_dict(
-                {
-                    name: sovits_weights.get_tensor(name).float()
-                    for name in semantic_codec.state_dict()
-                },
+                {name: sovits_weights.get_tensor(name).float() for name in semantic_codec.state_dict()},
                 assign=True,
             )
-        if (
-            isinstance(sovits_config, SoVITSConfig)
-            and sovits_config.uses_speaker_embedding
-        ):
+        if isinstance(sovits_config, SoVITSConfig) and sovits_config.uses_speaker_embedding:
             speaker_encoder = ERes2NetV2.from_directory(
                 checkpoint_directory / "speaker_verification",
                 device=device,
@@ -157,9 +146,7 @@ class ReferenceEncoder:
         """Encode float32 audio shaped [samples] or [channels, samples] at its own sample rate."""
         reference_sample_rate = self.sovits_config.sampling_rate
         rate_divisor = math.gcd(sample_rate, reference_sample_rate)
-        sinc_kernel_weights = (sample_rate // rate_divisor) * (
-            reference_sample_rate // rate_divisor
-        )
+        sinc_kernel_weights = (sample_rate // rate_divisor) * (reference_sample_rate // rate_divisor)
         if sample_rate <= 0 or sinc_kernel_weights > MAX_SINC_KERNEL_WEIGHTS:
             raise ValueError(
                 f"Unsupported reference sample rate {sample_rate} Hz; use a standard rate such as 16000, 44100 or 48000 Hz"
@@ -187,14 +174,10 @@ class ReferenceEncoder:
         hubert_audio = hubert_resampler(sample_rate, self.device)(audio)
         silence = torch.zeros(1, HUBERT_TRAILING_SILENCE_SAMPLES, device=self.device)
         hubert_input = torch.cat([hubert_audio, silence], dim=1)
-        hubert_features = self.hubert(
-            hubert_input.to(self.hubert.dtype)
-        ).last_hidden_state.transpose(1, 2)
+        hubert_features = self.hubert(hubert_input.to(self.hubert.dtype)).last_hidden_state.transpose(1, 2)
         prompt_semantic_ids = self.semantic_codec.extract_latent(hubert_features)[0, 0]
 
-        sovits_audio = windowed_sinc_resampler(
-            sample_rate, reference_sample_rate, self.device
-        )(audio)
+        sovits_audio = windowed_sinc_resampler(sample_rate, reference_sample_rate, self.device)(audio)
         # note (XXXXRT666): the V5 mel prompt is taken before the peak normalization the spectrogram gets
         if isinstance(self.sovits_config, SoVITSV5Config):
             reference_mel = normalize_mel(log_mel_spectrogram(sovits_audio))
@@ -210,9 +193,7 @@ class ReferenceEncoder:
 
         if self.speaker_encoder is not None:
             speaker_embedding = self.speaker_encoder.embed(
-                windowed_sinc_resampler(
-                    reference_sample_rate, SPEAKER_SAMPLE_RATE, self.device
-                )(sovits_audio)
+                windowed_sinc_resampler(reference_sample_rate, SPEAKER_SAMPLE_RATE, self.device)(sovits_audio)
             )
         else:
             speaker_embedding = None
@@ -239,7 +220,7 @@ class ReferenceAudio:
             try:
                 path = Path(self.source).resolve(strict=True)
                 status = path.stat()
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 return None
             return f"path:{os.fspath(path)}:{status.st_size}:{status.st_mtime_ns}"
 
@@ -248,14 +229,10 @@ def clone_optional(tensor: torch.Tensor | None) -> torch.Tensor | None:
     return None if tensor is None else tensor.clone()
 
 
-def encode_reference_audio(
-    encoder: ReferenceEncoder, reference_audio: ReferenceAudio
-) -> ReferenceFeatures:
+def encode_reference_audio(encoder: ReferenceEncoder, reference_audio: ReferenceAudio) -> ReferenceFeatures:
     """Decode the clip and encode it; the result gets an id the vocoder uses to reuse its reference condition."""
     waveform, sample_rate = load_audio(
-        reference_audio.source
-        if reference_audio.audio_bytes is None
-        else reference_audio.audio_bytes
+        reference_audio.source if reference_audio.audio_bytes is None else reference_audio.audio_bytes
     )
     features = encoder.encode(waveform, sample_rate)
     features.cache_id = uuid4().hex

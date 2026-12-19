@@ -39,6 +39,7 @@ from mini_gpt_sovits.t2s.model import GPTSoVITSTextToSemanticModel
 from mini_gpt_sovits.t2s.murmur_hash import multinomial_with_seed
 from mini_gpt_sovits.t2s.top_k import SEMANTIC_VOCAB_SIZE, TOP_K_LIMIT, draw_top_k
 
+
 # note (XXXXRT666): temperatures are floored at this so a zero temperature still divides
 MIN_TEMPERATURE = 1e-5
 REPETITION_PENALTY_ROW = 0
@@ -77,7 +78,6 @@ class TextToSemanticState:
     finish_reason: str | None = None
 
 
-
 def semantic_probabilities(
     logits: torch.Tensor,
     seen_semantic_ids: torch.Tensor,
@@ -92,9 +92,7 @@ def semantic_probabilities(
     In order: repetition penalty over every seen semantic id, top-p on the penalized logits, temperature, top-k with ties kept, softmax. EOS stays drawable from the first step.
     """
     repetition_penalties = sampling_knobs[REPETITION_PENALTY_ROW, :, None]
-    penalized = torch.where(
-        logits < 0, logits * repetition_penalties, logits / repetition_penalties
-    )
+    penalized = torch.where(logits < 0, logits * repetition_penalties, logits / repetition_penalties)
     logits = torch.where(seen_semantic_ids, penalized, logits)
     penalized_argmax = logits.argmax(dim=-1)
     if applies_top_p:
@@ -146,9 +144,7 @@ def sorted_semantic_probabilities(
     The top-p sort is always taken (a top_p of 1 keeps every id) and gives each row's top-k pivot too: the top_k-th largest penalized logit, compared before temperature, which keeps the same ids except where dividing by a temperature other than 1 rounds a smaller logit onto the pivot.
     """
     repetition_penalties = sampling_knobs[REPETITION_PENALTY_ROW, :, None]
-    penalized = torch.where(
-        logits < 0, logits * repetition_penalties, logits / repetition_penalties
-    )
+    penalized = torch.where(logits < 0, logits * repetition_penalties, logits / repetition_penalties)
     logits = torch.where(seen_semantic_ids, penalized, logits)
     penalized_argmax = logits.argmax(dim=-1)
     top_ps = sampling_knobs[TOP_P_ROW, :, None]
@@ -222,16 +218,10 @@ class PrefillGraph:
     ) -> None:
         config = model.config
         device = model.position_table.device
-        self.embeddings = model.position_table.new_zeros(
-            rows, token_capacity, config.hidden_size
-        )
-        self.locations = torch.zeros(
-            rows, token_capacity, dtype=torch.int64, device=device
-        )
+        self.embeddings = model.position_table.new_zeros(rows, token_capacity, config.hidden_size)
+        self.locations = torch.zeros(rows, token_capacity, dtype=torch.int64, device=device)
         self.counts = torch.zeros(2, rows, dtype=torch.int32, device=device)
-        self.starts = (
-            torch.arange(rows, dtype=torch.int32, device=device) * token_capacity
-        )
+        self.starts = torch.arange(rows, dtype=torch.int32, device=device) * token_capacity
 
         def prefill() -> torch.Tensor:
             lengths, phones = self.counts.unbind()
@@ -250,9 +240,7 @@ class PrefillGraph:
         with torch.cuda.stream(stream):
             prefill()
         self.graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(
-            self.graph, stream=stream, pool=pool, capture_error_mode="thread_local"
-        ):
+        with torch.cuda.graph(self.graph, stream=stream, pool=pool, capture_error_mode="thread_local"):
             self.logits = prefill()
 
     def replay(
@@ -270,15 +258,11 @@ class PrefillGraph:
             device="cpu",
         )
         self.counts.copy_(counts, non_blocking=True)
-        for row, (hidden, slots) in enumerate(
-            zip(embeddings, kv_locations.split(sequence_lengths), strict=True)
-        ):
+        for row, (hidden, slots) in enumerate(zip(embeddings, kv_locations.split(sequence_lengths), strict=True)):
             self.embeddings[row, : hidden.shape[0]].copy_(hidden)
             self.locations[row, : slots.numel()].copy_(slots)
         self.graph.replay()
         return self.logits[: len(embeddings)].clone()
-
-
 
 
 @dataclass(kw_only=True)
@@ -314,9 +298,7 @@ def sampler_graph_batch_sizes(max_rows: int) -> tuple[int, ...]:
     return (*batch_sizes, max_rows)
 
 
-def residual_layer_norm(
-    residual: torch.Tensor, update: torch.Tensor, norm: torch.nn.LayerNorm
-) -> torch.Tensor:
+def residual_layer_norm(residual: torch.Tensor, update: torch.Tensor, norm: torch.nn.LayerNorm) -> torch.Tensor:
     return norm(residual + update)
 
 
@@ -358,38 +340,22 @@ class TextToSemanticRunner:
         self.scratch_pool_row = kv_pool.req_to_token.shape[0]
         model.allocate_request_state(self.scratch_pool_row)
         pool_row_count = self.scratch_pool_row + 1
-        self.seen_semantic_ids = torch.zeros(
-            (pool_row_count, config.vocab_size), dtype=torch.bool, device=device
-        )
+        self.seen_semantic_ids = torch.zeros((pool_row_count, config.vocab_size), dtype=torch.bool, device=device)
         self.seeded_rows = torch.zeros(pool_row_count, dtype=torch.bool, device=device)
-        self.generated_counts = torch.zeros(
-            pool_row_count, dtype=torch.int64, device=device
-        )
-        self.max_new_tokens = torch.zeros(
-            pool_row_count, dtype=torch.int64, device=device
-        )
-        self.row_finished = torch.zeros(
-            pool_row_count, dtype=torch.uint8, device=device
-        )
+        self.generated_counts = torch.zeros(pool_row_count, dtype=torch.int64, device=device)
+        self.max_new_tokens = torch.zeros(pool_row_count, dtype=torch.int64, device=device)
+        self.row_finished = torch.zeros(pool_row_count, dtype=torch.uint8, device=device)
         # note (XXXXRT666): the semantic id each row feeds into its next step: the prefill draw, then each round's last draw
         self.last_tokens = torch.zeros(pool_row_count, dtype=torch.int64, device=device)
         # note (XXXXRT666): initialized with a random offset so unseeded in-kernel draws stay stochastic across restarts.
-        self.unseeded_rng_counter = torch.randint(
-            1, 1 << 31, (1,), dtype=torch.int64, device=device
-        )
+        self.unseeded_rng_counter = torch.randint(1, 1 << 31, (1,), dtype=torch.int64, device=device)
         self.use_pdl = supports_pdl(device)
-        self.sampling_knobs = torch.ones(
-            (SAMPLING_KNOB_ROWS, pool_row_count), dtype=torch.float32, device=device
-        )
+        self.sampling_knobs = torch.ones((SAMPLING_KNOB_ROWS, pool_row_count), dtype=torch.float32, device=device)
         self.top_ks = torch.ones(pool_row_count, dtype=torch.int64, device=device)
         self.seeds = torch.zeros(pool_row_count, dtype=torch.int64, device=device)
-        self.row_increments = torch.ones(
-            pool_row_count, dtype=torch.int64, device=device
-        )
+        self.row_increments = torch.ones(pool_row_count, dtype=torch.int64, device=device)
         self.seen_marker = torch.ones((), dtype=torch.bool, device=device)
-        self.sampler_graph_batch_sizes = (
-            sampler_graph_batch_sizes(self.scratch_pool_row) if cuda_graphs else ()
-        )
+        self.sampler_graph_batch_sizes = sampler_graph_batch_sizes(self.scratch_pool_row) if cuda_graphs else ()
         self.sampler_graphs: dict[int, torch.cuda.CUDAGraph] = {}
         self.top_k_graphs: dict[int, torch.cuda.CUDAGraph] = {}
         self.decode_graphs: dict[int, torch.cuda.CUDAGraph] = {}
@@ -405,9 +371,7 @@ class TextToSemanticRunner:
             capture_stream = torch.cuda.Stream(device=device)
             pool = torch.cuda.graph_pool_handle()
             self.prefill_graphs = {
-                (rows, tokens): PrefillGraph(
-                    model, kv_pool, rows, tokens, capture_stream, pool
-                )
+                (rows, tokens): PrefillGraph(model, kv_pool, rows, tokens, capture_stream, pool)
                 for rows in reversed(PREFILL_ROW_CAPACITIES)
                 for tokens in reversed(PREFILL_TOKEN_CAPACITIES)
             }
@@ -436,30 +400,18 @@ class TextToSemanticRunner:
 
     @property
     def largest_graph_batch(self) -> int:
-        return (
-            self.sampler_graph_batch_sizes[-1]
-            if self.decode_graphs or self.general_decode_graphs
-            else 0
-        )
+        return self.sampler_graph_batch_sizes[-1] if self.decode_graphs or self.general_decode_graphs else 0
 
-    def capture_sampler_graphs(
-        self, vocab_size: int, device: torch.device, compile_sampler: bool
-    ) -> None:
+    def capture_sampler_graphs(self, vocab_size: int, device: torch.device, compile_sampler: bool) -> None:
         """Capture each draw over static logits and pool-row buffers, largest first, sharing one memory pool."""
         largest = self.sampler_graph_batch_sizes[-1]
-        self.graph_logits = torch.zeros(
-            (largest, vocab_size), dtype=torch.float32, device=device
-        )
+        self.graph_logits = torch.zeros((largest, vocab_size), dtype=torch.float32, device=device)
         # note (XXXXRT666): rows are pool rows, tokens, lengths and KV slots; the sampler also reads row zero when replayed outside the decode graph.
         self.decode_inputs = torch.zeros((4, largest), dtype=torch.int64, device=device)
         self.graph_pool_rows = self.decode_inputs[0]
         self.graph_pool_rows.fill_(self.scratch_pool_row)
-        self.graph_next_token_ids = torch.zeros(
-            largest, dtype=torch.int64, device=device
-        )
-        self.burst_tokens = torch.empty(
-            largest * DECODE_BURST_STEPS, dtype=torch.int64, device=device
-        )
+        self.graph_next_token_ids = torch.zeros(largest, dtype=torch.int64, device=device)
+        self.burst_tokens = torch.empty(largest * DECODE_BURST_STEPS, dtype=torch.int64, device=device)
         self.burst_last_tokens = torch.zeros(largest, dtype=torch.int64, device=device)
         memory_pool = torch.cuda.graph_pool_handle()
         capture_stream = torch.cuda.Stream(device=device)
@@ -477,9 +429,7 @@ class TextToSemanticRunner:
         else:
             pass
         with torch.no_grad():
-            for batch_size, (graphs, draw) in product(
-                reversed(self.sampler_graph_batch_sizes), draws
-            ):
+            for batch_size, (graphs, draw) in product(reversed(self.sampler_graph_batch_sizes), draws):
                 capture_stream.wait_stream(torch.cuda.current_stream(device))
                 with torch.cuda.stream(capture_stream):
                     for _ in range(SAMPLER_GRAPH_WARMUP_RUNS):
@@ -530,9 +480,7 @@ class TextToSemanticRunner:
         tokens, lengths, slots = self.decode_inputs[1:, :batch_size].unbind()
         use_pdl = self.use_pdl
         use_splitk = batch_size > MAX_GEMV_ROWS
-        use_gdc = (
-            use_pdl and has_triton_gdc() and use_splitk and batch_size <= MAX_GDC_ROWS
-        )
+        use_gdc = use_pdl and has_triton_gdc() and use_splitk and batch_size <= MAX_GDC_ROWS
         # note (XXXXRT666): the sampler's scratch row is one past the request table. Padded rows never write a physical slot.
         hidden, offsets = embed_decode_fused(
             tokens,
@@ -566,9 +514,7 @@ class TextToSemanticRunner:
                 device=hidden.device,
             )
         else:
-            projected = decode_projection(
-                hidden, model.layers[0].qkv_projection, launch_pdl=use_pdl
-            )
+            projected = decode_projection(hidden, model.layers[0].qkv_projection, launch_pdl=use_pdl)
             out_partials = None
             down_partials = None
         for layer_id, layer in enumerate(model.layers):
@@ -625,9 +571,7 @@ class TextToSemanticRunner:
                 continue
             else:
                 pass
-            attention_update = decode_projection(
-                attended, layer.output_projection, launch_pdl=use_pdl
-            )
+            attention_update = decode_projection(attended, layer.output_projection, launch_pdl=use_pdl)
             hidden, activated = normalized_projection(
                 hidden,
                 attention_update,
@@ -636,9 +580,7 @@ class TextToSemanticRunner:
                 relu=True,
                 launch_pdl=use_pdl,
             )
-            update = decode_projection(
-                activated, layer.down_projection, launch_pdl=use_pdl
-            )
+            update = decode_projection(activated, layer.down_projection, launch_pdl=use_pdl)
             if last:
                 assert model.decode_norm is not None
                 hidden = model.decode_norm(hidden, update, layer.feed_forward_norm)
@@ -696,9 +638,7 @@ class TextToSemanticRunner:
         race_times = torch.empty_like(probabilities).exponential_(1)
         raced_ids = (probabilities / race_times).argmax(dim=-1)
         sampled_ids = torch.where(self.seeded_rows[pool_rows], seeded_ids, raced_ids)
-        next_token_ids = torch.where(
-            penalized_argmax == self.eos_token_id, self.eos_token_id, sampled_ids
-        )
+        next_token_ids = torch.where(penalized_argmax == self.eos_token_id, self.eos_token_id, sampled_ids)
         self.seen_semantic_ids.index_put_((pool_rows, next_token_ids), self.seen_marker)
         self.generated_counts.index_add_(0, pool_rows, self.row_increments[:batch_size])
         self.graph_next_token_ids[:batch_size].copy_(next_token_ids)
@@ -707,9 +647,7 @@ class TextToSemanticRunner:
         """Compile the sampler at startup: the distribution with and without top-p, each at batch 1 and a symbolic batch."""
         with torch.no_grad():
             for request_count in SAMPLER_WARMUP_REQUEST_COUNTS:
-                logits = torch.zeros(
-                    (request_count, vocab_size), dtype=torch.float32, device=device
-                )
+                logits = torch.zeros((request_count, vocab_size), dtype=torch.float32, device=device)
                 pool_rows = torch.zeros(request_count, dtype=torch.int64, device=device)
                 for applies_top_p in (False, True):
                     self.draw_distribution(
@@ -735,9 +673,7 @@ class TextToSemanticRunner:
             state = row.state
             phone_count = state.phone_ids.shape[0]
             semantic_ids = state.prompt_semantic_ids
-            embeddings.append(
-                model.embed_prompt(state.phone_ids, state.bert_features, semantic_ids)
-            )
+            embeddings.append(model.embed_prompt(state.phone_ids, state.bert_features, semantic_ids))
             phone_counts.append(phone_count)
             sequence_lengths.append(phone_count + semantic_ids.shape[0])
             semantic_histories.append(semantic_ids)
@@ -745,22 +681,20 @@ class TextToSemanticRunner:
         states = [row.state for row in rows]
         # note (XXXXRT666): send one buffer per dtype. Keep 63-bit seeds out of the float32 sampling parameters.
         history_lengths = [history.numel() for history in semantic_histories]
-        pool_rows, phones, lengths, max_tokens, top_ks, seeds, seeded, prompt_lengths = (
-            host_values_on_device(
-                [
-                    [row.pool_row for row in rows],
-                    phone_counts,
-                    history_lengths,
-                    [row.max_new_tokens for row in rows],
-                    [state.top_k for state in states],
-                    [0 if state.seed is None else state.seed for state in states],
-                    [int(state.seed is not None) for state in states],
-                    sequence_lengths,
-                ],
-                torch.int64,
-                device,
-            ).unbind()
-        )
+        pool_rows, phones, lengths, max_tokens, top_ks, seeds, seeded, prompt_lengths = host_values_on_device(
+            [
+                [row.pool_row for row in rows],
+                phone_counts,
+                history_lengths,
+                [row.max_new_tokens for row in rows],
+                [state.top_k for state in states],
+                [0 if state.seed is None else state.seed for state in states],
+                [int(state.seed is not None) for state in states],
+                sequence_lengths,
+            ],
+            torch.int64,
+            device,
+        ).unbind()
         model.request_phone_counts[pool_rows] = phones
         self.generated_counts[pool_rows] = 0
         self.max_new_tokens[pool_rows] = max_tokens
@@ -770,9 +704,7 @@ class TextToSemanticRunner:
             history_rows = pool_rows
             history_ids = semantic_histories[0]
         else:
-            history_rows = pool_rows.repeat_interleave(
-                lengths, output_size=sum(history_lengths)
-            )
+            history_rows = pool_rows.repeat_interleave(lengths, output_size=sum(history_lengths))
             history_ids = torch.cat(semantic_histories)
         self.seen_semantic_ids.index_put_((history_rows, history_ids), self.seen_marker)
         self.sampling_knobs[:, pool_rows] = host_values_on_device(
@@ -795,18 +727,14 @@ class TextToSemanticRunner:
         table_positions = torch.arange(total, device=device) - starts.repeat_interleave(
             prompt_lengths, output_size=total
         )
-        self.kv_pool.req_to_token[table_rows, table_positions] = kv_locations.to(
-            torch.int32
-        )
+        self.kv_pool.req_to_token[table_rows, table_positions] = kv_locations.to(torch.int32)
         count = len(embeddings)
         graph_rows = next((n for n in PREFILL_ROW_CAPACITIES if count <= n), count)
         longest = max(sequence_lengths)
         tokens = next((n for n in PREFILL_TOKEN_CAPACITIES if longest <= n), longest)
         graph = self.prefill_graphs.get((graph_rows, tokens))
         if graph is not None:
-            logits = graph.replay(
-                embeddings, phone_counts, sequence_lengths, kv_locations
-            )
+            logits = graph.replay(embeddings, phone_counts, sequence_lengths, kv_locations)
         elif self.fused_prefill:
             # note (XXXXRT666): larger batches keep packed input order, with no padded copies or quadratic attention mask.
             int_lengths = prompt_lengths.to(torch.int32)
@@ -834,18 +762,14 @@ class TextToSemanticRunner:
 
     @staticmethod
     def uses_top_k(states: list[TextToSemanticState]) -> bool:
-        return all(
-            state.top_p == 1.0 and state.top_k <= TOP_K_LIMIT for state in states
-        )
+        return all(state.top_p == 1.0 and state.top_k <= TOP_K_LIMIT for state in states)
 
     def can_burst(self, states: list[TextToSemanticState]) -> bool:
         """Captured multi-step decode covers batches up to the largest graph."""
         if not 0 < len(states) <= self.largest_graph_batch:
             return False
         else:
-            return bool(
-                self.decode_graphs if self.uses_top_k(states) else self.general_decode_graphs
-            )
+            return bool(self.decode_graphs if self.uses_top_k(states) else self.general_decode_graphs)
 
     @torch.no_grad()
     def decode_burst(
@@ -861,9 +785,7 @@ class TextToSemanticRunner:
         seq_lens [rows] is each row's KV length before the burst. Rows the device has finished stay idle and draw -1. Returns the draws [rows, steps] on the device; each active row's last draw becomes its next input.
         """
         count, burst_steps = burst_slots.shape
-        capacity = self.sampler_graph_batch_sizes[
-            bisect.bisect_left(self.sampler_graph_batch_sizes, count)
-        ]
+        capacity = self.sampler_graph_batch_sizes[bisect.bisect_left(self.sampler_graph_batch_sizes, count)]
         write_burst_slots(self.kv_pool.req_to_token, pool_rows, seq_lens, burst_slots)
         prepare_burst_decode(
             pool_rows,
@@ -936,9 +858,7 @@ class TextToSemanticRunner:
             self.graph_logits[:request_count].copy_(logits[:request_count])
             self.graph_pool_rows[:request_count].copy_(pool_rows)
             if request_count < batch_size:
-                self.graph_pool_rows[request_count:batch_size].fill_(
-                    self.scratch_pool_row
-                )
+                self.graph_pool_rows[request_count:batch_size].fill_(self.scratch_pool_row)
             else:
                 pass
             if self.top_k_graphs and self.uses_top_k(states):
@@ -979,11 +899,7 @@ class TextToSemanticRunner:
                 )
             else:
                 pass
-        next_token_ids = torch.where(
-            penalized_argmax == self.eos_token_id, self.eos_token_id, sampled_ids
-        )
+        next_token_ids = torch.where(penalized_argmax == self.eos_token_id, self.eos_token_id, sampled_ids)
         self.seen_semantic_ids.index_put_((pool_rows, next_token_ids), self.seen_marker)
-        self.generated_counts.index_add_(
-            0, pool_rows, self.row_increments[:request_count]
-        )
+        self.generated_counts.index_add_(0, pool_rows, self.row_increments[:request_count])
         return next_token_ids

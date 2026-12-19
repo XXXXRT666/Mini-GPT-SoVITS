@@ -9,6 +9,7 @@ import json
 from collections.abc import Iterable
 from pathlib import Path
 
+
 # note (XXXXRT666): the log probability jieba gives a character its models have not seen in a state.
 UNSEEN_LOG_PROBABILITY = -3.14e100
 WORD_POSITIONS = "BEMS"
@@ -20,8 +21,7 @@ def read_literal(path: Path, name: str) -> ast.expr:
     """Returns the expression a Python source file assigns to name, without running the file."""
     for statement in ast.parse(path.read_text(encoding="utf-8")).body:
         if isinstance(statement, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id == name
-            for target in statement.targets
+            isinstance(target, ast.Name) and target.id == name for target in statement.targets
         ):
             return statement.value
         else:
@@ -46,40 +46,27 @@ def write_words(jieba_directory: Path, output: Path) -> None:
         output,
         [
             f"{total_frequency}",
-            *(
-                f"{word} {frequency} {part_of_speech}"
-                for word, (frequency, part_of_speech) in sorted(entries.items())
-            ),
+            *(f"{word} {frequency} {part_of_speech}" for word, (frequency, part_of_speech) in sorted(entries.items())),
         ],
     )
 
 
 def write_word_model(model_directory: Path, output: Path) -> None:
     """Writes start, transition and per-character emission log probabilities, each in BEMS order."""
-    starts: dict[str, float] = ast.literal_eval(
-        read_literal(model_directory / "prob_start.py", "P")
-    )
-    transitions: dict[str, dict[str, float]] = ast.literal_eval(
-        read_literal(model_directory / "prob_trans.py", "P")
-    )
-    emissions: dict[str, dict[str, float]] = ast.literal_eval(
-        read_literal(model_directory / "prob_emit.py", "P")
-    )
+    starts: dict[str, float] = ast.literal_eval(read_literal(model_directory / "prob_start.py", "P"))
+    transitions: dict[str, dict[str, float]] = ast.literal_eval(read_literal(model_directory / "prob_trans.py", "P"))
+    emissions: dict[str, dict[str, float]] = ast.literal_eval(read_literal(model_directory / "prob_emit.py", "P"))
     rows = [
         [starts[position] for position in WORD_POSITIONS],
         *(
-            [
-                transitions[source].get(target, UNSEEN_LOG_PROBABILITY)
-                for target in WORD_POSITIONS
-            ]
+            [transitions[source].get(target, UNSEEN_LOG_PROBABILITY) for target in WORD_POSITIONS]
             for source in WORD_POSITIONS
         ),
     ]
     lines = [" ".join(map(repr, row)) for row in rows]
     for character in sorted(set().union(*emissions.values())):
         probabilities = " ".join(
-            repr(emissions[position].get(character, UNSEEN_LOG_PROBABILITY))
-            for position in WORD_POSITIONS
+            repr(emissions[position].get(character, UNSEEN_LOG_PROBABILITY)) for position in WORD_POSITIONS
         )
         lines.append(f"{character} {probabilities}")
     write_lines(output, lines)
@@ -91,15 +78,11 @@ def write_tag_model(model_directory: Path, output: Path) -> None:
     A state is its word position, tag, start log probability and the states before it. A
     character has the states jieba lists for it, then the other states that emit it.
     """
-    starts: dict[TagState, float] = ast.literal_eval(
-        read_literal(model_directory / "prob_start.py", "P")
-    )
+    starts: dict[TagState, float] = ast.literal_eval(read_literal(model_directory / "prob_start.py", "P"))
     transitions: dict[TagState, dict[TagState, float]] = ast.literal_eval(
         read_literal(model_directory / "prob_trans.py", "P")
     )
-    emissions: dict[TagState, dict[str, float]] = ast.literal_eval(
-        read_literal(model_directory / "prob_emit.py", "P")
-    )
+    emissions: dict[TagState, dict[str, float]] = ast.literal_eval(read_literal(model_directory / "prob_emit.py", "P"))
     listed_states: dict[str, tuple[TagState, ...]] = ast.literal_eval(
         read_literal(model_directory / "char_state_tab.py", "P")
     )
@@ -114,33 +97,19 @@ def write_tag_model(model_directory: Path, output: Path) -> None:
             if state in transitions[source]
         ]
         position, part_of_speech = state
-        lines.append(
-            " ".join(
-                [position, part_of_speech, repr(starts[state]), f"{len(sources)}"]
-                + sources
-            )
-        )
+        lines.append(" ".join([position, part_of_speech, repr(starts[state]), f"{len(sources)}"] + sources))
 
-    emissions_by_character: dict[str, dict[int, float]] = {
-        character: {} for character in listed_states
-    }
+    emissions_by_character: dict[str, dict[int, float]] = {character: {} for character in listed_states}
     for state, probabilities in emissions.items():
         for character, probability in probabilities.items():
-            emissions_by_character.setdefault(character, {})[
-                state_indices[state]
-            ] = probability
+            emissions_by_character.setdefault(character, {})[state_indices[state]] = probability
     for character, probabilities in sorted(emissions_by_character.items()):
-        listed = sorted(
-            state_indices[state] for state in listed_states.get(character, ())
-        )
+        listed = sorted(state_indices[state] for state in listed_states.get(character, ()))
         others = sorted(set(probabilities) - set(listed))
         lines.append(
             " ".join(
                 [character, f"{len(listed)}", f"{len(others)}"]
-                + [
-                    f"{state} {probabilities.get(state, UNSEEN_LOG_PROBABILITY)!r}"
-                    for state in listed + others
-                ]
+                + [f"{state} {probabilities.get(state, UNSEEN_LOG_PROBABILITY)!r}" for state in listed + others]
             )
         )
     write_lines(output, lines)
@@ -165,9 +134,7 @@ def write_pinyin(pypinyin_directory: Path, output_directory: Path) -> None:
     tone_marks: dict[str, str] = ast.literal_eval(
         read_literal(pypinyin_directory / "phonetic_symbol.py", "phonetic_symbol")
     )
-    characters: dict[str, str] = json.loads(
-        (pypinyin_directory / "pinyin_dict.json").read_text(encoding="utf-8")
-    )
+    characters: dict[str, str] = json.loads((pypinyin_directory / "pinyin_dict.json").read_text(encoding="utf-8"))
     phrases: dict[str, list[list[str]]] = json.loads(
         (pypinyin_directory / "phrases_dict.json").read_text(encoding="utf-8")
     )
@@ -176,8 +143,7 @@ def write_pinyin(pypinyin_directory: Path, output_directory: Path) -> None:
         (
             f"{character} {numbered_syllable(readings.split(',')[0], tone_marks)}"
             for character, readings in sorted(
-                (chr(int(code_point)), readings)
-                for code_point, readings in characters.items()
+                (chr(int(code_point)), readings) for code_point, readings in characters.items()
             )
         ),
     )
@@ -188,11 +154,7 @@ def write_pinyin(pypinyin_directory: Path, output_directory: Path) -> None:
         else:
             lines.append(
                 " ".join(
-                    [phrase]
-                    + [
-                        numbered_syllable(character_readings[0], tone_marks)
-                        for character_readings in readings
-                    ]
+                    [phrase] + [numbered_syllable(character_readings[0], tone_marks) for character_readings in readings]
                 )
             )
     write_lines(output_directory / "pinyin_phrases.txt", lines)
@@ -200,15 +162,9 @@ def write_pinyin(pypinyin_directory: Path, output_directory: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--jieba", type=Path, required=True, help="the jieba_fast package directory"
-    )
-    parser.add_argument(
-        "--pypinyin", type=Path, required=True, help="the pypinyin package directory"
-    )
-    parser.add_argument(
-        "--output", type=Path, required=True, help="the directory to write"
-    )
+    parser.add_argument("--jieba", type=Path, required=True, help="the jieba_fast package directory")
+    parser.add_argument("--pypinyin", type=Path, required=True, help="the pypinyin package directory")
+    parser.add_argument("--output", type=Path, required=True, help="the directory to write")
     arguments = parser.parse_args()
     output: Path = arguments.output
     output.mkdir(parents=True, exist_ok=True)

@@ -10,6 +10,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from mini_gpt_sovits.platform import current_platform
 from mini_gpt_sovits.sovits.waveform import (
     WaveformGraph,
     fused_conv_post_tanh,
@@ -18,12 +19,12 @@ from mini_gpt_sovits.sovits.waveform import (
     pack_conv_post_weight,
     pack_narrow_weight,
 )
-from mini_gpt_sovits.platform import current_platform
 from mini_gpt_sovits.utils.channels_last_conv import (
     channels_last_conv1d,
     channels_last_conv_transpose1d,
     channels_last_weight,
 )
+
 
 FLOW_COUNT = 4
 FLOW_KERNEL_SIZE = 5
@@ -40,9 +41,7 @@ def padded_lengths(lengths: list[int], device: torch.device) -> torch.Tensor | N
     if min(lengths) == max(lengths):
         return None
     else:
-        return torch.tensor(lengths, device="cpu", dtype=torch.int32).to(
-            device, non_blocking=True
-        )
+        return torch.tensor(lengths, device="cpu", dtype=torch.int32).to(device, non_blocking=True)
 
 
 def frame_mask(frame_lengths: torch.Tensor | None, width: int) -> torch.Tensor | None:
@@ -50,30 +49,21 @@ def frame_mask(frame_lengths: torch.Tensor | None, width: int) -> torch.Tensor |
     if frame_lengths is None:
         return None
     else:
-        return (
-            torch.arange(width, device=frame_lengths.device)
-            < frame_lengths[:, None, None]
-        )
+        return torch.arange(width, device=frame_lengths.device) < frame_lengths[:, None, None]
 
 
-def mask_padding(
-    hidden_states: torch.Tensor, valid_mask: torch.Tensor | None
-) -> torch.Tensor:
+def mask_padding(hidden_states: torch.Tensor, valid_mask: torch.Tensor | None) -> torch.Tensor:
     return hidden_states if valid_mask is None else hidden_states * valid_mask
 
 
 class WaveNet(nn.Module):
     """Non-causal gated convolution stack conditioned on the timbre vector."""
 
-    def __init__(
-        self, *, hidden_channels: int, timbre_channels: int, layer_count: int
-    ) -> None:
+    def __init__(self, *, hidden_channels: int, timbre_channels: int, layer_count: int) -> None:
         super().__init__()
         self.hidden_channels = hidden_channels
         self.layer_count = layer_count
-        self.cond_layer = nn.Conv1d(
-            timbre_channels, 2 * hidden_channels * layer_count, 1
-        )
+        self.cond_layer = nn.Conv1d(timbre_channels, 2 * hidden_channels * layer_count, 1)
         self.in_layers = nn.ModuleList(
             nn.Conv1d(
                 hidden_channels,
@@ -100,16 +90,12 @@ class WaveNet(nn.Module):
     ) -> torch.Tensor:
         channels = self.hidden_channels
         output = torch.zeros_like(hidden_states)
-        for index, (in_layer, res_skip_layer) in enumerate(
-            zip(self.in_layers, self.res_skip_layers)
-        ):
+        for index, (in_layer, res_skip_layer) in enumerate(zip(self.in_layers, self.res_skip_layers)):
             gate_input = (
                 in_layer(mask_padding(hidden_states, valid_mask))
                 + conditioning[:, 2 * channels * index : 2 * channels * (index + 1)]
             )
-            activations = torch.tanh(gate_input[:, :channels]) * torch.sigmoid(
-                gate_input[:, channels:]
-            )
+            activations = torch.tanh(gate_input[:, :channels]) * torch.sigmoid(gate_input[:, channels:])
             residual_and_skip = res_skip_layer(activations)
             if index < self.layer_count - 1:
                 hidden_states = hidden_states + residual_and_skip[:, :channels]
@@ -122,9 +108,7 @@ class WaveNet(nn.Module):
 class ResidualCouplingLayer(nn.Module):
     """Mean-only coupling; the inverse shifts the second channel half by a function of the first."""
 
-    def __init__(
-        self, *, channels: int, hidden_channels: int, timbre_channels: int
-    ) -> None:
+    def __init__(self, *, channels: int, hidden_channels: int, timbre_channels: int) -> None:
         super().__init__()
         self.half_channels = channels // 2
         self.pre = nn.Conv1d(self.half_channels, hidden_channels, 1)
@@ -149,9 +133,7 @@ class ResidualCouplingLayer(nn.Module):
 class ResidualCouplingBlock(nn.Module):
     """Inverse of the trained flow: channel flip then coupling, in reverse order."""
 
-    def __init__(
-        self, *, channels: int, hidden_channels: int, timbre_channels: int
-    ) -> None:
+    def __init__(self, *, channels: int, hidden_channels: int, timbre_channels: int) -> None:
         super().__init__()
         self.flows = nn.ModuleList()
         for _ in range(FLOW_COUNT):
@@ -178,9 +160,7 @@ class ResidualCouplingBlock(nn.Module):
         conditioning: torch.Tensor,
         valid_mask: torch.Tensor | None,
     ) -> torch.Tensor:
-        for coupling, bias in zip(
-            reversed(self.flows[::2]), conditioning.unbind(1), strict=True
-        ):
+        for coupling, bias in zip(reversed(self.flows[::2]), conditioning.unbind(1), strict=True):
             latent = coupling(torch.flip(latent, [1]), bias, valid_mask)
         return latent
 
@@ -201,27 +181,19 @@ class ResidualBlock(nn.Module):
             for dilation in dilations
         )
         self.convs2 = nn.ModuleList(
-            nn.Conv1d(channels, channels, kernel_size, padding=(kernel_size - 1) // 2)
-            for _ in dilations
+            nn.Conv1d(channels, channels, kernel_size, padding=(kernel_size - 1) // 2) for _ in dilations
         )
         self.packed_narrow_weights: dict[int, torch.Tensor | None] = {}
 
     def pack_narrow_weights(self) -> None:
         self.packed_narrow_weights = {
-            id(convolution): pack_narrow_weight(convolution)
-            for convolution in (*self.convs1, *self.convs2)
+            id(convolution): pack_narrow_weight(convolution) for convolution in (*self.convs1, *self.convs2)
         }
 
-    def forward(
-        self, hidden_states: torch.Tensor, valid_mask: torch.Tensor | None
-    ) -> torch.Tensor:
+    def forward(self, hidden_states: torch.Tensor, valid_mask: torch.Tensor | None) -> torch.Tensor:
         for dilated_convolution, convolution in zip(self.convs1, self.convs2):
-            update = dilated_convolution(
-                F.leaky_relu(hidden_states, GENERATOR_LEAKY_SLOPE)
-            )
-            update = convolution(
-                F.leaky_relu(mask_padding(update, valid_mask), GENERATOR_LEAKY_SLOPE)
-            )
+            update = dilated_convolution(F.leaky_relu(hidden_states, GENERATOR_LEAKY_SLOPE))
+            update = convolution(F.leaky_relu(mask_padding(update, valid_mask), GENERATOR_LEAKY_SLOPE))
             if valid_mask is not None and valid_mask.dtype == update.dtype:
                 hidden_states = torch.addcmul(hidden_states, update, valid_mask)
             else:
@@ -321,9 +293,7 @@ class Generator(nn.Module):
             padding=GENERATOR_EDGE_KERNEL_SIZE // 2,
         )
         self.cond: nn.Conv1d | None = (
-            nn.Conv1d(timbre_channels, upsample_initial_channel, 1)
-            if timbre_channels > 0
-            else None
+            nn.Conv1d(timbre_channels, upsample_initial_channel, 1) if timbre_channels > 0 else None
         )
         self.ups = nn.ModuleList(
             nn.ConvTranspose1d(
@@ -333,18 +303,12 @@ class Generator(nn.Module):
                 rate,
                 padding=(kernel_size - rate) // 2,
             )
-            for index, (rate, kernel_size) in enumerate(
-                zip(upsample_rates, upsample_kernel_sizes)
-            )
+            for index, (rate, kernel_size) in enumerate(zip(upsample_rates, upsample_kernel_sizes))
         )
         self.resblocks = nn.ModuleList(
-            ResidualBlock(
-                upsample_initial_channel // (2 ** (index + 1)), kernel_size, dilations
-            )
+            ResidualBlock(upsample_initial_channel // (2 ** (index + 1)), kernel_size, dilations)
             for index in range(len(upsample_rates))
-            for kernel_size, dilations in zip(
-                resblock_kernel_sizes, resblock_dilation_sizes
-            )
+            for kernel_size, dilations in zip(resblock_kernel_sizes, resblock_dilation_sizes)
         )
         self.conv_post = nn.Conv1d(
             upsample_initial_channel // (2 ** len(upsample_rates)),
@@ -371,14 +335,10 @@ class Generator(nn.Module):
         self.uses_channels_last = True
 
     @torch.no_grad()
-    def capture_waveforms(
-        self, frame_capacities: tuple[int, ...], *, max_batch_size: int = 1
-    ) -> None:
+    def capture_waveforms(self, frame_capacities: tuple[int, ...], *, max_batch_size: int = 1) -> None:
         """Share a graph pool across short waveforms with an exact row count."""
         weight = self.conv_pre.weight
-        self.fuse_activations = all(
-            block.convs1[0].dilation[0] == 1 for block in self.resblocks
-        )
+        self.fuse_activations = all(block.convs1[0].dilation[0] == 1 for block in self.resblocks)
         stream = torch.cuda.Stream(device=weight.device)
         pool = torch.cuda.graph_pool_handle()
         stream.wait_stream(torch.cuda.current_stream(weight.device))
@@ -387,19 +347,11 @@ class Generator(nn.Module):
             shapes = product(range(1, max_batch_size + 1), frame_capacities)
             for rows, frames in sorted(shapes, key=prod, reverse=True):
                 latent = weight.new_zeros(rows, self.conv_pre.in_channels, frames)
-                bias = (
-                    weight.new_zeros(rows, self.conv_pre.out_channels, 1)
-                    if self.cond is not None
-                    else None
-                )
-                lengths = torch.full(
-                    (rows,), frames, dtype=torch.int32, device=weight.device
-                )
+                bias = weight.new_zeros(rows, self.conv_pre.out_channels, 1) if self.cond is not None else None
+                lengths = torch.full((rows,), frames, dtype=torch.int32, device=weight.device)
                 self.forward_channels_last(latent, bias, None, frame_lengths=lengths)
                 graph = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(
-                    graph, stream=stream, pool=pool, capture_error_mode="thread_local"
-                ):
+                with torch.cuda.graph(graph, stream=stream, pool=pool, capture_error_mode="thread_local"):
                     # note (XXXXRT666): The inverse flow can leave nonzero padding inside a shorter row. Mask it before the first convolution.
                     valid_mask = frame_mask(lengths, frames) if rows > 1 else None
                     waveform = self.forward_channels_last(
@@ -426,17 +378,11 @@ class Generator(nn.Module):
         frame_lengths: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if self.cond is not None:
-            assert (
-                timbre_bias is not None
-            ), "a conditioned generator needs a timbre bias"
+            assert timbre_bias is not None, "a conditioned generator needs a timbre bias"
         else:
-            assert (
-                timbre_bias is None
-            ), "an unconditioned generator takes no timbre bias"
+            assert timbre_bias is None, "an unconditioned generator takes no timbre bias"
         # note (XXXXRT666): keep very short clipped tails on their native convolution shape.
-        if latent.shape[-1] >= 2 * GENERATOR_FRAME_BUCKET and (
-            latent.shape[0] > 1 or frame_lengths is None
-        ):
+        if latent.shape[-1] >= 2 * GENERATOR_FRAME_BUCKET and (latent.shape[0] > 1 or frame_lengths is None):
             for graph in self.waveform_graphs.get(latent.shape[0], ()):
                 if latent.shape[-1] <= graph.latent.shape[-1]:
                     return graph.replay(latent, timbre_bias, frame_lengths)
@@ -447,9 +393,7 @@ class Generator(nn.Module):
         valid_mask = frame_mask(frame_lengths, latent.shape[-1])
         latent = mask_padding(latent, valid_mask)
         if self.uses_channels_last:
-            return self.forward_channels_last(
-                latent, timbre_bias, valid_mask, frame_lengths=frame_lengths
-            )
+            return self.forward_channels_last(latent, timbre_bias, valid_mask, frame_lengths=frame_lengths)
         elif valid_mask is not None and latent.is_cuda and torch.version.hip is None:
             # note (XXXXRT666): reuse one floating mask across all residual convolutions and combine masking with the residual add.
             valid_mask = valid_mask.to(latent.dtype)
@@ -469,9 +413,7 @@ class Generator(nn.Module):
             else:
                 pass
             first_block_index = index * self.blocks_per_upsample
-            blocks = self.resblocks[
-                first_block_index : first_block_index + self.blocks_per_upsample
-            ]
+            blocks = self.resblocks[first_block_index : first_block_index + self.blocks_per_upsample]
             summed = blocks[0](hidden_states, valid_mask)
             for block in blocks[1:]:
                 summed = summed + block(hidden_states, valid_mask)
@@ -500,14 +442,10 @@ class Generator(nn.Module):
             valid_lengths = (
                 frame_lengths
                 if frame_lengths is not None
-                else torch.full(
-                    (batch,), frames, dtype=torch.int32, device=latent.device
-                )
+                else torch.full((batch,), frames, dtype=torch.int32, device=latent.device)
             )
             hidden_states = hidden_states.transpose(1, 2).contiguous()
-            hidden_states = mask_and_activate(
-                hidden_states, valid_lengths, GENERATOR_LEAKY_SLOPE
-            )
+            hidden_states = mask_and_activate(hidden_states, valid_lengths, GENERATOR_LEAKY_SLOPE)
             valid_frames = frames
             upsample_count = len(self.ups)
             output_scale = 1.0 / self.blocks_per_upsample
@@ -521,18 +459,10 @@ class Generator(nn.Module):
                 )
                 valid_frames *= upsample.stride[0]
                 valid_lengths = valid_lengths * upsample.stride[0]
-                activated_input = mask_and_activate(
-                    hidden_states, valid_lengths, GENERATOR_LEAKY_SLOPE
-                )
+                activated_input = mask_and_activate(hidden_states, valid_lengths, GENERATOR_LEAKY_SLOPE)
                 first_block_index = index * self.blocks_per_upsample
-                blocks = self.resblocks[
-                    first_block_index : first_block_index + self.blocks_per_upsample
-                ]
-                stage_slope = (
-                    GENERATOR_LEAKY_SLOPE
-                    if index + 1 < upsample_count
-                    else GENERATOR_FINAL_LEAKY_SLOPE
-                )
+                blocks = self.resblocks[first_block_index : first_block_index + self.blocks_per_upsample]
+                stage_slope = GENERATOR_LEAKY_SLOPE if index + 1 < upsample_count else GENERATOR_FINAL_LEAKY_SLOPE
                 if len(blocks) == 1:
                     summed = blocks[0].forward_channels_last(
                         hidden_states,
@@ -601,22 +531,12 @@ class Generator(nn.Module):
                 hidden_states = hidden_states * valid_mask
                 block_mask = valid_mask
             first_block_index = index * self.blocks_per_upsample
-            blocks = self.resblocks[
-                first_block_index : first_block_index + self.blocks_per_upsample
-            ]
-            activated_input = (
-                F.leaky_relu(hidden_states, GENERATOR_LEAKY_SLOPE)
-                if self.fuse_activations
-                else None
-            )
-            summed = blocks[0].forward_channels_last(
-                hidden_states, block_mask, activated_input
-            )
+            blocks = self.resblocks[first_block_index : first_block_index + self.blocks_per_upsample]
+            activated_input = F.leaky_relu(hidden_states, GENERATOR_LEAKY_SLOPE) if self.fuse_activations else None
+            summed = blocks[0].forward_channels_last(hidden_states, block_mask, activated_input)
             for block in blocks[1:]:
                 # note (XXXXRT666): the final residual convolution updates the partial sum before its full-rate output would have to be stored and read again.
-                summed = block.forward_channels_last(
-                    hidden_states, block_mask, activated_input, summed
-                )
+                summed = block.forward_channels_last(hidden_states, block_mask, activated_input, summed)
             hidden_states = summed / self.blocks_per_upsample
         # note (XXXXRT666): keep the last full-rate activation channels-last through the single-channel projection.
         waveform = (

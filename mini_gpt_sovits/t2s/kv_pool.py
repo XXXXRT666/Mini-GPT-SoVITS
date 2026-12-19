@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import torch
 
+
 # note (XXXXRT666): slot zero is never handed out. Padded rows of a captured decode write and read it.
 PADDING_SLOT = 0
 
@@ -27,17 +28,9 @@ class KVPool:
         dtype: torch.dtype,
         device: torch.device,
     ) -> None:
-        self.keys = [
-            torch.zeros(slots + 1, heads, head_dim, dtype=dtype, device=device)
-            for _ in range(layers)
-        ]
-        self.values = [
-            torch.zeros(slots + 1, heads, head_dim, dtype=dtype, device=device)
-            for _ in range(layers)
-        ]
-        self.req_to_token = torch.zeros(
-            rows, context_length, dtype=torch.int32, device=device
-        )
+        self.keys = [torch.zeros(slots + 1, heads, head_dim, dtype=dtype, device=device) for _ in range(layers)]
+        self.values = [torch.zeros(slots + 1, heads, head_dim, dtype=dtype, device=device) for _ in range(layers)]
+        self.req_to_token = torch.zeros(rows, context_length, dtype=torch.int32, device=device)
         self.slot_count = slots
         self.free_slots = torch.arange(1, slots + 1, dtype=torch.int64, device=device)
         self.dtype = dtype

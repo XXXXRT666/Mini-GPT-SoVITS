@@ -21,6 +21,7 @@ from mini_gpt_sovits.sovits.config import (
     SPEAKER_EMBEDDING_VERSIONS,
 )
 
+
 SHARED_COMPONENTS = {"text_to_semantic", "bert", "hubert", "g2pw", "frontend"}
 COMPONENT_PATTERNS = ["*.json", "*.safetensors", "*.txt"]
 
@@ -44,9 +45,7 @@ def resolve_checkpoint(model_path: str) -> Path:
     else:
         components = config["gpt_sovits_components"]
 
-    version = json.loads((entry / "sovits/config.json").read_text(encoding="utf-8"))[
-        "version"
-    ]
+    version = json.loads((entry / "sovits/config.json").read_text(encoding="utf-8"))["version"]
     if version in FLOW_MATCHING_VERSIONS:
         required = SHARED_COMPONENTS | {"vocoder"}
     elif version in SPEAKER_EMBEDDING_VERSIONS:
@@ -59,9 +58,7 @@ def resolve_checkpoint(model_path: str) -> Path:
         raise ValueError(f"GPT-SoVITS {version} requires components {sorted(required)}")
     else:
         for name, reference in components.items():
-            if not isinstance(reference, str) or not re.fullmatch(
-                r"[^@]+/[^@]+@[0-9a-f]{40}", reference
-            ):
+            if not isinstance(reference, str) or not re.fullmatch(r"[^@]+/[^@]+@[0-9a-f]{40}", reference):
                 raise ValueError(f"Pin {name} to a Hub repository and full commit SHA")
             else:
                 validate_repo_id(reference.partition("@")[0])
@@ -100,9 +97,7 @@ def assemble_checkpoint(entry: Path, components: tuple[tuple[str, str], ...]) ->
     for name, reference in components:
         repo_id, _, revision = reference.partition("@")
         snapshot = Path(
-            snapshot_download(
-                repo_id=repo_id, revision=revision, allow_patterns=COMPONENT_PATTERNS
-            )
+            snapshot_download(repo_id=repo_id, revision=revision, allow_patterns=COMPONENT_PATTERNS)
         ).absolute()
         if name == "text_to_semantic":
             for filename in ("config.json", "model.safetensors"):

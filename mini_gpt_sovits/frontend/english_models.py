@@ -13,6 +13,7 @@ from pathlib import Path
 import torch
 from torch import nn
 
+
 TAGGER_START_CONTEXT = ("-START-", "-START2-")
 TAGGER_END_CONTEXT = ("-END-", "-END2-")
 
@@ -91,9 +92,7 @@ class PerceptronPartOfSpeechTagger:
                 )
                 scores: dict[str, float] = {}
                 for feature in features:
-                    for candidate, weight in self.feature_weights.get(
-                        feature, {}
-                    ).items():
+                    for candidate, weight in self.feature_weights.get(feature, {}).items():
                         scores[candidate] = scores.get(candidate, 0.0) + weight
                 tag = max(
                     self.tags,
@@ -108,10 +107,7 @@ class PerceptronPartOfSpeechTagger:
 
 def read_word_counts(path: Path) -> dict[str, float]:
     with path.open(encoding="utf-8") as count_file:
-        return {
-            word: float(count)
-            for word, count in (line.split("\t") for line in count_file)
-        }
+        return {word: float(count) for word, count in (line.split("\t") for line in count_file)}
 
 
 class WordSegmenter:
@@ -131,11 +127,7 @@ class WordSegmenter:
     def conditional_probability(self, word: str, previous_word: str) -> float:
         bigram_count = self.bigram_counts.get(f"{previous_word} {word}")
         if bigram_count is not None and previous_word in self.unigram_counts:
-            return (
-                bigram_count
-                / WORD_CORPUS_SIZE
-                / self.unigram_probability(previous_word)
-            )
+            return bigram_count / WORD_CORPUS_SIZE / self.unigram_probability(previous_word)
         else:
             return self.unigram_probability(word)
 
@@ -149,28 +141,18 @@ class WordSegmenter:
             else:
                 pass
             candidates: list[tuple[float, list[str]]] = []
-            for length in range(
-                1, min(len(remaining_text), MAX_SEGMENT_CHARACTERS) + 1
-            ):
+            for length in range(1, min(len(remaining_text), MAX_SEGMENT_CHARACTERS) + 1):
                 prefix, suffix = remaining_text[:length], remaining_text[length:]
-                prefix_score = math.log10(
-                    self.conditional_probability(prefix, previous_word)
-                )
+                prefix_score = math.log10(self.conditional_probability(prefix, previous_word))
                 if (suffix, prefix) not in best_segmentations:
                     best_segmentations[(suffix, prefix)] = search(suffix, prefix)
                 else:
                     pass
                 suffix_score, suffix_words = best_segmentations[(suffix, prefix)]
-                candidates.append(
-                    (prefix_score + suffix_score, [prefix, *suffix_words])
-                )
+                candidates.append((prefix_score + suffix_score, [prefix, *suffix_words]))
             return max(candidates)
 
-        cleaned_text = "".join(
-            character
-            for character in text.lower()
-            if character in SEGMENTABLE_CHARACTERS
-        )
+        cleaned_text = "".join(character for character in text.lower() if character in SEGMENTABLE_CHARACTERS)
         words: list[str] = []
         carried_text = ""
         for offset in range(0, len(cleaned_text), SEGMENTATION_CHUNK_CHARACTERS):
@@ -188,29 +170,21 @@ class OutOfVocabularyPredictor(nn.Module):
     def __init__(self) -> None:
         super().__init__()
         self.grapheme_embedding = nn.Embedding(len(GRAPHEMES), PREDICTOR_HIDDEN_SIZE)
-        self.encoder = nn.GRU(
-            PREDICTOR_HIDDEN_SIZE, PREDICTOR_HIDDEN_SIZE, batch_first=True
-        )
+        self.encoder = nn.GRU(PREDICTOR_HIDDEN_SIZE, PREDICTOR_HIDDEN_SIZE, batch_first=True)
         self.phoneme_embedding = nn.Embedding(len(PHONEMES), PREDICTOR_HIDDEN_SIZE)
         self.decoder = nn.GRUCell(PREDICTOR_HIDDEN_SIZE, PREDICTOR_HIDDEN_SIZE)
         self.classifier = nn.Linear(PREDICTOR_HIDDEN_SIZE, len(PHONEMES))
 
     @torch.inference_mode()
     def predict(self, word: str) -> list[str]:
-        grapheme_ids = [
-            GRAPHEME_TO_ID.get(character, GRAPHEME_TO_ID["<unk>"]) for character in word
-        ]
+        grapheme_ids = [GRAPHEME_TO_ID.get(character, GRAPHEME_TO_ID["<unk>"]) for character in word]
         grapheme_ids.append(GRAPHEME_TO_ID["</s>"])
-        _, final_hidden_states = self.encoder(
-            self.grapheme_embedding(torch.tensor([grapheme_ids]))
-        )
+        _, final_hidden_states = self.encoder(self.grapheme_embedding(torch.tensor([grapheme_ids])))
         hidden_state = final_hidden_states[0]
         phoneme_id = PHONEMES.index("<s>")
         phonemes: list[str] = []
         for _ in range(MAX_PREDICTED_PHONEMES):
-            hidden_state = self.decoder(
-                self.phoneme_embedding(torch.tensor([phoneme_id])), hidden_state
-            )
+            hidden_state = self.decoder(self.phoneme_embedding(torch.tensor([phoneme_id])), hidden_state)
             phoneme_id = int(self.classifier(hidden_state).argmax())
             if PHONEMES[phoneme_id] == "</s>":
                 break

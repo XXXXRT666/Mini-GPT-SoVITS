@@ -15,9 +15,7 @@ class VocoderConfig:
     sampling_rate: int = 48000
     mel_channels: int = MEL_CHANNELS
     resblock_kernel_sizes: list[int] = field(default_factory=lambda: [3, 7, 11])
-    resblock_dilation_sizes: list[list[int]] = field(
-        default_factory=lambda: [[1, 3, 5], [1, 3, 5], [1, 3, 5]]
-    )
+    resblock_dilation_sizes: list[list[int]] = field(default_factory=lambda: [[1, 3, 5], [1, 3, 5], [1, 3, 5]])
     upsample_rates: list[int] = field(default_factory=lambda: [10, 6, 2, 2, 2])
     upsample_initial_channel: int = 512
     upsample_kernel_sizes: list[int] = field(default_factory=lambda: [20, 12, 4, 4, 4])

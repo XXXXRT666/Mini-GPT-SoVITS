@@ -24,18 +24,15 @@ from mini_gpt_sovits.frontend.symbols import (
     UNKNOWN_SYMBOL,
 )
 
+
 FrontendLanguage = Literal["zh", "en"]
 
 CLAUSE_PUNCTUATION = frozenset("，。？！,.?!~:：—…")
-CLAUSE_SPLIT_PATTERN = re.compile(
-    "[" + "".join(re.escape(mark) for mark in CLAUSE_PUNCTUATION) + "]"
-)
+CLAUSE_SPLIT_PATTERN = re.compile("[" + "".join(re.escape(mark) for mark in CLAUSE_PUNCTUATION) + "]")
 REPEATED_SPACES_PATTERN = re.compile(" {2,}")
 WORD_CHARACTER_PATTERN = re.compile(r"\w")
 SENTENCE_END = re.compile(r"""(?:[。？！!?]+|\.+(?=[\s"'”’)]|$))["'”’」』）)]*|$""")
-ABBREVIATION = re.compile(
-    r"\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|[a-z]|(?:[a-z]\.)+[a-z])\.$", re.I | re.ASCII
-)
+ABBREVIATION = re.compile(r"\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|[a-z]|(?:[a-z]\.)+[a-z])\.$", re.I | re.ASCII)
 QUOTED_TEXT = re.compile(r'“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"')
 SOFT_BREAK = re.compile(r"[;；]|(?<!\d)[,，]|[,，](?!\d)")
 SPOKEN_TOKEN = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)*|\w")
@@ -63,9 +60,7 @@ def speech_units(text: str) -> float:
     if ASCII_LETTER_PATTERN.search(text) is None:
         return float(len(tokens))
     else:
-        return sum(
-            1.5 if token[0].isascii() and token[0].isalpha() else 1 for token in tokens
-        )
+        return sum(1.5 if token[0].isascii() and token[0].isalpha() else 1 for token in tokens)
 
 
 def split_long_sentence(text: str) -> list[str]:
@@ -174,55 +169,38 @@ class TextFrontend:
 
     def __init__(self, *, asset_dir: Path, g2pw: G2PWPredictor) -> None:
         """asset_dir is a converted checkpoint's frontend directory."""
-        self.chinese_grapheme_to_phoneme: ChineseGraphemeToPhoneme = (
-            ChineseGraphemeToPhoneme(asset_dir=asset_dir, g2pw=g2pw)
+        self.chinese_grapheme_to_phoneme: ChineseGraphemeToPhoneme = ChineseGraphemeToPhoneme(
+            asset_dir=asset_dir, g2pw=g2pw
         )
-        self.english_grapheme_to_phoneme: EnglishGraphemeToPhoneme = (
-            EnglishGraphemeToPhoneme(asset_dir=asset_dir)
-        )
+        self.english_grapheme_to_phoneme: EnglishGraphemeToPhoneme = EnglishGraphemeToPhoneme(asset_dir=asset_dir)
 
     def process(self, text: str, language: FrontendLanguage) -> FrontendResult:
         return self.process_batch([text], language)[0]
 
-    def process_batch(
-        self, texts: list[str], language: FrontendLanguage
-    ) -> list[FrontendResult]:
+    def process_batch(self, texts: list[str], language: FrontendLanguage) -> list[FrontendResult]:
         """Predict Chinese pronunciations once across all sentences and restore the original span order."""
         sentences = [self.prepare_segments(text, language) for text in texts]
-        chinese = [
-            segment
-            for segments in sentences
-            for segment in segments
-            if segment.language == "zh"
-        ]
+        chinese = [segment for segments in sentences for segment in segments if segment.language == "zh"]
         if chinese:
             pronunciations = self.chinese_grapheme_to_phoneme.to_phones_batch(
                 [segment.normalized_text for segment in chinese]
             )
             for segment, phones in zip(chinese, pronunciations, strict=True):
                 assert segment.word_to_phone_counts is not None
-                assert len(phones) == sum(
-                    segment.word_to_phone_counts
-                ), segment.normalized_text
+                assert len(phones) == sum(segment.word_to_phone_counts), segment.normalized_text
                 segment.phone_ids = phone_symbol_ids(phones)
         else:
             pass
         return [
             FrontendResult(
                 segments=segments,
-                phone_ids=[
-                    phone_id for segment in segments for phone_id in segment.phone_ids
-                ],
-                normalized_text="".join(
-                    segment.normalized_text for segment in segments
-                ),
+                phone_ids=[phone_id for segment in segments for phone_id in segment.phone_ids],
+                normalized_text="".join(segment.normalized_text for segment in segments),
             )
             for segments in sentences
         ]
 
-    def prepare_segments(
-        self, text: str, language: FrontendLanguage
-    ) -> list[TextSegment]:
+    def prepare_segments(self, text: str, language: FrontendLanguage) -> list[TextSegment]:
         """Normalize each span, retrying a short sentence with a leading period before G2PW."""
         if KANA_OR_HANGUL_PATTERN.search(text) is not None:
             raise ValueError("Japanese and Korean text is not supported")
@@ -240,20 +218,13 @@ class TextFrontend:
             phone_count = 0
             for span in spans:
                 if span.language == "zh":
-                    normalized_text = self.chinese_grapheme_to_phoneme.normalize(
-                        span.text
-                    )
+                    normalized_text = self.chinese_grapheme_to_phoneme.normalize(span.text)
                     # note (XXXXRT666): each normalized syllable has an initial and a final regardless of the pronunciation G2PW selects.
-                    word_to_phone_counts = [
-                        1 if character in PUNCTUATION else 2
-                        for character in normalized_text
-                    ]
+                    word_to_phone_counts = [1 if character in PUNCTUATION else 2 for character in normalized_text]
                     phone_count += sum(word_to_phone_counts)
                     segment_phone_ids = []
                 else:
-                    normalized_text = self.english_grapheme_to_phoneme.normalize(
-                        span.text
-                    )
+                    normalized_text = self.english_grapheme_to_phoneme.normalize(span.text)
                     phones = self.english_grapheme_to_phoneme.to_phones(normalized_text)
                     if len(phones) < MINIMUM_ENGLISH_PHONE_COUNT:
                         phones = [","] + phones
@@ -305,16 +276,13 @@ class TextFrontend:
             raise ValueError("Text has nothing to speak")
         elif (
             prepared_text[0] not in CLAUSE_PUNCTUATION
-            and len(CLAUSE_SPLIT_PATTERN.split(prepared_text)[0].strip())
-            < MINIMUM_FIRST_CLAUSE_CHARACTERS
+            and len(CLAUSE_SPLIT_PATTERN.split(prepared_text)[0].strip()) < MINIMUM_FIRST_CLAUSE_CHARACTERS
         ):
             # note (XXXXRT666): the model reads a very short opening clause badly without a pause in front of it.
             prepared_text = full_stop + prepared_text
         else:
             pass
         if len(prepared_text) > MAXIMUM_TEXT_CHARACTERS:
-            raise ValueError(
-                f"Text is longer than {MAXIMUM_TEXT_CHARACTERS} characters; split it first"
-            )
+            raise ValueError(f"Text is longer than {MAXIMUM_TEXT_CHARACTERS} characters; split it first")
         else:
             return prepared_text

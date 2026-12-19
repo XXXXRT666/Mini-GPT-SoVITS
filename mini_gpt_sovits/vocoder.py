@@ -44,6 +44,7 @@ from mini_gpt_sovits.sovits_v5.synthesizer import (
 )
 from mini_gpt_sovits.state import GPTSoVITSState, SentenceStream
 
+
 logger = logging.getLogger(__name__)
 
 
@@ -115,9 +116,7 @@ class HostAudioCopy:
     @torch.inference_mode()
     def __call__(self, samples: torch.Tensor) -> np.ndarray:
         if self.buffer is None or self.buffer.numel() < samples.numel():
-            self.buffer = torch.empty(
-                1 << (samples.numel() - 1).bit_length(), dtype=torch.int16, pin_memory=True
-            )
+            self.buffer = torch.empty(1 << (samples.numel() - 1).bit_length(), dtype=torch.int16, pin_memory=True)
         else:
             pass
         host = self.buffer[: samples.numel()]
@@ -130,9 +129,7 @@ class HostAudioCopy:
 class VocoderRequest:
     """Allocate a request's token budget in text order before assigning its sentences to batches."""
 
-    def __init__(
-        self, job: SpeechJob, device: torch.device, *, end_sentence: int | None = None
-    ) -> None:
+    def __init__(self, job: SpeechJob, device: torch.device, *, end_sentence: int | None = None) -> None:
         state = job.state
         self.job = job
         self.state = state
@@ -171,9 +168,7 @@ class VocoderRequest:
                     phone_ids=sentence.phone_ids[state.prompt_phone_count :],
                     reference=reference,
                     generator=(
-                        None
-                        if sentence.seed is None
-                        else torch.Generator(device=device).manual_seed(sentence.seed)
+                        None if sentence.seed is None else torch.Generator(device=device).manual_seed(sentence.seed)
                     ),
                 )
             )
@@ -210,9 +205,7 @@ class VocoderRequest:
                 stream.has_emitted_audio = True
             else:
                 pass
-            return samples[
-                leading_silence_samples(samples[:first_sentence_samples], sample_rate) :
-            ]
+            return samples[leading_silence_samples(samples[:first_sentence_samples], sample_rate) :]
         else:
             return samples
 
@@ -234,9 +227,7 @@ def host_pcm16(
     if not any(counts):
         return [(np.zeros(0, dtype=np.int16), 0) for _ in requests]
     else:
-        flat = pcm16_samples(
-            torch.cat([sentence.reshape(-1) for sentences in waveforms for sentence in sentences])
-        )
+        flat = pcm16_samples(torch.cat([sentence.reshape(-1) for sentences in waveforms for sentence in sentences]))
     host = host_copy(flat) if host_copy is not None and flat.is_cuda else flat.cpu().numpy()
     results = []
     offset = 0
@@ -289,18 +280,14 @@ class Vocoder:
         self.block_cache_config = BlockCacheConfig(
             mode=block_cache,
             threshold=default_threshold if block_cache_threshold is None else block_cache_threshold,
-            warmup_steps=(
-                default_warmup_steps if block_cache_warmup_steps is None else block_cache_warmup_steps
-            ),
+            warmup_steps=(default_warmup_steps if block_cache_warmup_steps is None else block_cache_warmup_steps),
             downsample=block_cache_downsample,
         )
         self.use_cuda_batches = device.type == "cuda" and current_platform.is_cuda()
         if max_batch_size is not None:
             self.batch_size = max_batch_size
         elif self.use_cuda_batches:
-            self.batch_size = CUDA_SENTENCE_BATCH_SIZES.get(
-                sovits_config.version, DEFAULT_SENTENCE_BATCH_SIZE
-            )
+            self.batch_size = CUDA_SENTENCE_BATCH_SIZES.get(sovits_config.version, DEFAULT_SENTENCE_BATCH_SIZE)
         else:
             self.batch_size = DEFAULT_SENTENCE_BATCH_SIZE
         if self.use_cuda_batches:
@@ -311,20 +298,18 @@ class Vocoder:
             self.stream = None
         with self.stream_context():
             if isinstance(sovits_config, SoVITSV5Config):
-                self.synthesizer: SoVITSSynthesizer | SoVITSV5Synthesizer = (
-                    SoVITSV5Synthesizer.from_directory(
-                        checkpoint,
-                        sovits_config,
-                        device=device,
-                        dtype=dtype,
-                        max_batch_size=self.batch_size,
-                        cache_front_blocks=(
-                            FRONT_BLOCK_COUNTS[block_cache]
-                            if block_cache != "auto" and self.block_cache_config.threshold > 0
-                            else 0
-                        ),
-                        block_cache_downsample=self.block_cache_config.downsample,
-                    )
+                self.synthesizer: SoVITSSynthesizer | SoVITSV5Synthesizer = SoVITSV5Synthesizer.from_directory(
+                    checkpoint,
+                    sovits_config,
+                    device=device,
+                    dtype=dtype,
+                    max_batch_size=self.batch_size,
+                    cache_front_blocks=(
+                        FRONT_BLOCK_COUNTS[block_cache]
+                        if block_cache != "auto" and self.block_cache_config.threshold > 0
+                        else 0
+                    ),
+                    block_cache_downsample=self.block_cache_config.downsample,
                 )
             else:
                 self.synthesizer = SoVITSSynthesizer.from_directory(
@@ -367,20 +352,14 @@ class Vocoder:
         """More leading sentences of a streamed or pipelined request are ready."""
         self.inbox.put(("prefix", job))
 
-    def batches(
-        self, jobs: list[SpeechJob], *, prefix: bool = False
-    ) -> Iterator[list[VocoderRequest] | None]:
+    def batches(self, jobs: list[SpeechJob], *, prefix: bool = False) -> Iterator[list[VocoderRequest] | None]:
         """Decode the jobs in batches of sentences, yielding None between batches so other work can run, then the finished requests."""
         state = jobs[0].state
         device = self.device
         if prefix:
             # note (XXXXRT666): streaming requests play sentence one immediately; pipelined non-streaming requests always decode full batches.
             assert state.stream is not None
-            count = (
-                self.batch_size
-                if (state.stream.consumed_sentences or not state.stream.emit_chunks)
-                else 1
-            )
+            count = self.batch_size if (state.stream.consumed_sentences or not state.stream.emit_chunks) else 1
             end_sentence = min(state.ready_sentences, state.stream.consumed_sentences + count)
             requests = [VocoderRequest(jobs[0], device, end_sentence=end_sentence)]
         else:
@@ -443,10 +422,8 @@ class Vocoder:
                     )
                 if state.stream is not None and state.stream.emit_chunks:
                     request = requests[0]
-                    ((samples, first), ) = host_pcm16([request], [decoded], self.host_copy)
-                    request.job.sink.audio(
-                        request.trim(samples, first, self.sample_rate), self.sample_rate
-                    )
+                    ((samples, first),) = host_pcm16([request], [decoded], self.host_copy)
+                    request.job.sink.audio(request.trim(samples, first, self.sample_rate), self.sample_rate)
                     # note (XXXXRT666): the CPU frontend holds the GIL for the rest of the document, so it waits until the first audio has been written out.
                     resume = state.resume_frontend
                     state.resume_frontend = None

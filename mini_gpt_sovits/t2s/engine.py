@@ -26,6 +26,7 @@ from mini_gpt_sovits.t2s.runner import (
     TextToSemanticState,
 )
 
+
 logger = logging.getLogger(__name__)
 
 # note (XXXXRT666): Independent WAV refills usually bring six rows, and document refills often exceed eight.
@@ -95,9 +96,7 @@ class TextToSemanticEngine:
             unsplit_context_length + KV_MARGIN,
         )
         self.is_cuda = device.type == "cuda" and current_platform.is_cuda()
-        self.stream = (
-            torch.cuda.Stream(device=device, priority=-1) if self.is_cuda else None
-        )
+        self.stream = torch.cuda.Stream(device=device, priority=-1) if self.is_cuda else None
         with self.stream_context():
             self.kv_pool = KVPool(
                 layers=config.num_hidden_layers,
@@ -121,13 +120,10 @@ class TextToSemanticEngine:
                 pass
         largest = max_rows * DECODE_BURST_STEPS
         self.host_buffers = [
-            torch.empty(largest, dtype=torch.int64, pin_memory=self.is_cuda)
-            for _ in range(HOST_BUFFER_COUNT)
+            torch.empty(largest, dtype=torch.int64, pin_memory=self.is_cuda) for _ in range(HOST_BUFFER_COUNT)
         ]
         self.next_host_buffer = 0
-        self.inbox: queue.SimpleQueue[
-            tuple[list[SentenceJob], torch.cuda.Event | None] | None
-        ] = queue.SimpleQueue()
+        self.inbox: queue.SimpleQueue[tuple[list[SentenceJob], torch.cuda.Event | None] | None] = queue.SimpleQueue()
         self.waiting: deque[SentenceJob] = deque()
         self.running: list[SentenceJob] = []
         self.pending: deque[PendingDraws] = deque()
@@ -153,9 +149,7 @@ class TextToSemanticEngine:
         self.inbox.put(None)
         self.thread.join()
 
-    def submit(
-        self, jobs: list[SentenceJob], ready: torch.cuda.Event | None = None
-    ) -> None:
+    def submit(self, jobs: list[SentenceJob], ready: torch.cuda.Event | None = None) -> None:
         """Admit the sentences of one request in order once ready has fired on the device; each job's on_finished runs on the engine thread."""
         self.inbox.put((jobs, ready))
 
@@ -171,9 +165,7 @@ class TextToSemanticEngine:
             pass
         try:
             with self.stream_context(), torch.inference_mode():
-                while self.take_inbox(
-                    block=not self.running and not self.pending and not self.waiting
-                ):
+                while self.take_inbox(block=not self.running and not self.pending and not self.waiting):
                     self.drop_aborted()
                     launched = self.admit()
                     if self.running:
@@ -203,10 +195,7 @@ class TextToSemanticEngine:
                 else:
                     pass
                 for job in item:
-                    job.prompt_length = (
-                        job.state.phone_ids.shape[0]
-                        + job.state.prompt_semantic_ids.shape[0]
-                    )
+                    job.prompt_length = job.state.phone_ids.shape[0] + job.state.prompt_semantic_ids.shape[0]
                     self.waiting.append(job)
                 if len(item) > 1:
                     self.document_rows[item[0].group] = len(item)
@@ -326,9 +315,7 @@ class TextToSemanticEngine:
         if self.runner.can_burst(states):
             steps = self.burst_steps(jobs)
             slots = self.kv_pool.allocate(len(jobs) * steps).view(len(jobs), steps)
-            draws = self.runner.decode_burst(
-                pool_rows, seq_lens, slots, top_k=self.runner.uses_top_k(states)
-            )
+            draws = self.runner.decode_burst(pool_rows, seq_lens, slots, top_k=self.runner.uses_top_k(states))
         else:
             steps = 1
             slots = self.kv_pool.allocate(len(jobs))
@@ -405,7 +392,5 @@ class TextToSemanticEngine:
         else:
             job.state.finish_reason = "length"
         # note (XXXXRT666): a blocking upload here would also wait for the decode round already queued on this stream.
-        job.state.semantic_ids = torch.tensor(outputs, dtype=torch.int64).to(
-            self.device, non_blocking=self.is_cuda
-        )
+        job.state.semantic_ids = torch.tensor(outputs, dtype=torch.int64).to(self.device, non_blocking=self.is_cuda)
         job.on_finished(job)

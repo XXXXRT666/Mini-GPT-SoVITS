@@ -30,6 +30,7 @@ from mini_gpt_sovits.state import GPTSoVITSState, SentenceStream
 from mini_gpt_sovits.t2s.runner import TextToSemanticState
 from mini_gpt_sovits.utils.lru_cache import ComputeOnceCache
 
+
 REQUEST_ERROR_PREFIX = "GPT-SoVITS request:"
 SEED_BITS = 63
 
@@ -167,8 +168,7 @@ def parse_request(body: Mapping[str, object], sovits_version: SoVITSVersion) -> 
         language = DEFAULT_LANGUAGE
     elif language not in FRONTEND_LANGUAGES:
         raise RequestError(
-            f"{REQUEST_ERROR_PREFIX} language must be one of "
-            f"{', '.join(FRONTEND_LANGUAGES)}; got {language!r}"
+            f"{REQUEST_ERROR_PREFIX} language must be one of {', '.join(FRONTEND_LANGUAGES)}; got {language!r}"
         )
     else:
         pass
@@ -179,9 +179,7 @@ def parse_request(body: Mapping[str, object], sovits_version: SoVITSVersion) -> 
     should_split = preprocessing.get("split_sentences", body.get("split_sentences", True))
     stream = body.get("stream", False)
     if not 1 <= max_new_tokens <= MAX_REQUEST_SEMANTIC_TOKENS:
-        raise RequestError(
-            f"{REQUEST_ERROR_PREFIX} max_new_tokens must be in [1, {MAX_REQUEST_SEMANTIC_TOKENS}]"
-        )
+        raise RequestError(f"{REQUEST_ERROR_PREFIX} max_new_tokens must be in [1, {MAX_REQUEST_SEMANTIC_TOKENS}]")
     elif not isinstance(should_split, bool):
         raise RequestError(f"{REQUEST_ERROR_PREFIX} split_sentences must be a boolean")
     elif not isinstance(stream, bool):
@@ -189,25 +187,19 @@ def parse_request(body: Mapping[str, object], sovits_version: SoVITSVersion) -> 
     else:
         pass
     vocoder_parameters = {
-        name: body[name]
-        for name in ("noise_scale", *FLOW_MATCHING_PARAMETERS)
-        if body.get(name) is not None
+        name: body[name] for name in ("noise_scale", *FLOW_MATCHING_PARAMETERS) if body.get(name) is not None
     } | dict(mapping_parameter(stage_parameters, "vocoder"))
     if sovits_version in FLOW_MATCHING_VERSIONS:
         unused_parameter_names = ["noise_scale"]
         noise_scale = None
         flow_steps = optional_integer_parameter(vocoder_parameters, "sample_steps")
-        guidance_rate = number_parameter(
-            vocoder_parameters, "cfg_rate", DEFAULT_GUIDANCE_RATES[sovits_version]
-        )
+        guidance_rate = number_parameter(vocoder_parameters, "cfg_rate", DEFAULT_GUIDANCE_RATES[sovits_version])
     else:
         unused_parameter_names = list(FLOW_MATCHING_PARAMETERS)
         noise_scale = number_parameter(vocoder_parameters, "noise_scale", DEFAULT_NOISE_SCALE)
         flow_steps = None
         guidance_rate = None
-    rejected_parameter_names = [
-        name for name in unused_parameter_names if vocoder_parameters.get(name) is not None
-    ]
+    rejected_parameter_names = [name for name in unused_parameter_names if vocoder_parameters.get(name) is not None]
     if rejected_parameter_names:
         raise RequestError(
             f"{REQUEST_ERROR_PREFIX} {sovits_version} checkpoints do not take {', '.join(rejected_parameter_names)}"
@@ -267,7 +259,6 @@ class PromptFeatures:
     bert_features: torch.Tensor
 
 
-
 class GPTSoVITSPreprocessor:
     """Speech request to GPTSoVITSState: transcript-then-text phones and BERT features, and the reference clip's features.
 
@@ -307,9 +298,7 @@ class GPTSoVITSPreprocessor:
             self.reference_cache = None
 
     def encode_prompt(self, prompt_text: str) -> PromptFeatures:
-        prompt = self.frontend.process(
-            self.frontend.prepare_prompt_text(prompt_text), PROMPT_LANGUAGE
-        )
+        prompt = self.frontend.process(self.frontend.prepare_prompt_text(prompt_text), PROMPT_LANGUAGE)
         return PromptFeatures(
             phone_ids=tuple(prompt.phone_ids),
             bert_features=self.bert_encoder.phone_features(prompt.segments),
@@ -320,9 +309,7 @@ class GPTSoVITSPreprocessor:
             return self.encode_prompt(prompt_text)
         else:
             # note (XXXXRT666): the preprocessor only concatenates the cached features into new tensors, so a hit needs no copy
-            return self.prompt_cache.get_or_compute(
-                prompt_text, lambda: self.encode_prompt(prompt_text)
-            )
+            return self.prompt_cache.get_or_compute(prompt_text, lambda: self.encode_prompt(prompt_text))
 
     def reference_features(self, reference_audio: ReferenceAudio) -> ReferenceFeatures:
         if self.reference_cache is None:
@@ -348,9 +335,7 @@ class GPTSoVITSPreprocessor:
             [segment for target in targets for segment in target.segments]
         )
         prompt_phone_count = len(prompt.phone_ids)
-        sentence_phone_lengths = [
-            prompt_phone_count + len(target.phone_ids) for target in targets
-        ]
+        sentence_phone_lengths = [prompt_phone_count + len(target.phone_ids) for target in targets]
         if len(targets) == 1:
             sentence_phone_tensors = (
                 torch.tensor(
@@ -359,9 +344,7 @@ class GPTSoVITSPreprocessor:
                     device="cpu",
                 ).to(self.device, non_blocking=True),
             )
-            sentence_bert_tensors = (
-                torch.cat([prompt.bert_features, all_target_features], dim=1),
-            )
+            sentence_bert_tensors = (torch.cat([prompt.bert_features, all_target_features], dim=1),)
         else:
             # note (XXXXRT666): pack phone ids and BERT slices into single batched H2D and GPU gather ops across all sentences.
             flat_phone_ids: list[int] = []
@@ -373,23 +356,17 @@ class GPTSoVITSPreprocessor:
                 flat_phone_ids.extend(target.phone_ids)
                 target_phone_count = len(target.phone_ids)
                 bert_gather_indices.extend(prompt_index_range)
-                bert_gather_indices.extend(
-                    range(target_offset, target_offset + target_phone_count)
-                )
+                bert_gather_indices.extend(range(target_offset, target_offset + target_phone_count))
                 target_offset += target_phone_count
             packed_indices = (
-                host_int64_tensor(flat_phone_ids + bert_gather_indices)
-                .view(2, -1)
-                .to(self.device, non_blocking=True)
+                host_int64_tensor(flat_phone_ids + bert_gather_indices).view(2, -1).to(self.device, non_blocking=True)
             )
             all_phone_ids_tensor, bert_gather_tensor = packed_indices.unbind(0)
             sentence_phone_tensors = all_phone_ids_tensor.split(sentence_phone_lengths)
-            combined_bert = torch.cat(
-                [prompt.bert_features, all_target_features], dim=1
+            combined_bert = torch.cat([prompt.bert_features, all_target_features], dim=1)
+            sentence_bert_tensors = combined_bert.index_select(1, bert_gather_tensor).split(
+                sentence_phone_lengths, dim=1
             )
-            sentence_bert_tensors = combined_bert.index_select(
-                1, bert_gather_tensor
-            ).split(sentence_phone_lengths, dim=1)
         sentences = []
         for index in range(len(targets)):
             sentence_index = start + index
@@ -412,16 +389,12 @@ class GPTSoVITSPreprocessor:
             )
         return sentences
 
-    def prepare_batches(
-        self, request: GPTSoVITSRequest, *, stream_first: bool
-    ) -> Iterator[GPTSoVITSState]:
+    def prepare_batches(self, request: GPTSoVITSRequest, *, stream_first: bool) -> Iterator[GPTSoVITSState]:
         """The request's state; with stream_first and a long document, first a copy holding just the first sentence, then the full state once the rest are ready."""
         # note (XXXXRT666): the frontend, BERT, the audio decoder and the reference encoder reject text and clips they cannot use with ValueError
         try:
             prompt = self.prompt_features(request.prompt_text)
-            texts = (
-                split_sentences(request.text) if request.split_sentences else [request.text]
-            )
+            texts = split_sentences(request.text) if request.split_sentences else [request.text]
             # note (XXXXRT666): reject oversized later sentences before the first audio commits the HTTP response.
             texts = [self.frontend.prepare_target_text(text, request.language) for text in texts]
             reference = self.reference_features(
@@ -431,9 +404,7 @@ class GPTSoVITSPreprocessor:
                 )
             )
             stream_first = stream_first and len(texts) > SMALL_DOCUMENT_SENTENCES
-            sentences = self.prepare_sentences(
-                request, texts[:1] if stream_first else texts, prompt, reference, 0
-            )
+            sentences = self.prepare_sentences(request, texts[:1] if stream_first else texts, prompt, reference, 0)
         except RequestError:
             raise
         except ValueError as error:
@@ -446,9 +417,7 @@ class GPTSoVITSPreprocessor:
             reference_spectrogram=reference.reference_spectrogram,
             # note (XXXXRT666): V5 conditions the reference on both the clip and the transcript's phones.
             vocoder_reference_key=(
-                f"{reference.cache_id}:{prompt.phone_ids}"
-                if reference.cache_id is not None
-                else None
+                f"{reference.cache_id}:{prompt.phone_ids}" if reference.cache_id is not None else None
             ),
             speaker_embedding=reference.speaker_embedding,
             speed=request.speed,
@@ -461,9 +430,7 @@ class GPTSoVITSPreprocessor:
             state.stream = SentenceStream()
             yield replace(state)
             try:
-                state.sentences = sentences + self.prepare_sentences(
-                    request, texts[1:], prompt, reference, 1
-                )
+                state.sentences = sentences + self.prepare_sentences(request, texts[1:], prompt, reference, 1)
             except ValueError as error:
                 raise RequestError(f"{REQUEST_ERROR_PREFIX} {error}") from error
             state.ready_sentences = 1

@@ -9,14 +9,14 @@ from typing import Literal
 
 import torch
 from torch import nn
+lazy import triton
 
 from mini_gpt_sovits.platform import current_platform
-
-lazy import triton
 lazy from mini_gpt_sovits.sovits_v5.block_cache_triton import (
-    residual_partials_kernel,
     cache_rows_kernel,
+    residual_partials_kernel,
 )
+
 
 BlockReplay = Callable[[torch.Tensor, torch.Tensor, torch.Tensor | None], torch.Tensor]
 BlockCacheMode = Literal["off", "auto", "f1", "f2", "f4", "f8", "f16"]
@@ -50,11 +50,7 @@ class BlockCacheConfig:
 
     def front_block_count(self, flow_steps: int) -> int:
         """Blocks that run on every step of a flow_steps sampling run; 0 turns the cache off."""
-        if (
-            flow_steps < MIN_FLOW_STEPS
-            or flow_steps <= self.warmup_steps
-            or self.threshold == 0
-        ):
+        if flow_steps < MIN_FLOW_STEPS or flow_steps <= self.warmup_steps or self.threshold == 0:
             return 0
         else:
             return FRONT_BLOCK_COUNTS[self.mode]
@@ -100,13 +96,9 @@ class BlockCache:
         if self.front_replay is None:
             front = hidden_states
             for index in range(front_count):
-                front = blocks[index](
-                    front, block_modulations[index], rotary_phases, valid_mask
-                )
+                front = blocks[index](front, block_modulations[index], rotary_phases, valid_mask)
         else:
-            front = self.front_replay(
-                hidden_states, block_modulations[:front_count], valid_frames
-            )
+            front = self.front_replay(hidden_states, block_modulations[:front_count], valid_frames)
 
         self.step += 1
         residual = None
@@ -188,9 +180,7 @@ class BlockCache:
             packed = front
         else:
             if indices is None:
-                indices = torch.tensor(computed, device="cpu").to(
-                    front.device, non_blocking=True
-                )
+                indices = torch.tensor(computed, device="cpu").to(front.device, non_blocking=True)
             else:
                 indices = indices[: len(computed)]
             packed = front.index_select(0, indices)
@@ -203,16 +193,12 @@ class BlockCache:
             else:
                 pass
         if self.middle_replays:
-            replay = next(
-                run for rows, run in self.middle_replays if rows >= len(computed)
-            )
+            replay = next(run for rows, run in self.middle_replays if rows >= len(computed))
             output = replay(packed, block_modulations[front_count:], valid_frames)
         else:
             output = packed
             for index in range(front_count, len(blocks)):
-                output = blocks[index](
-                    output, block_modulations[index], rotary_phases, valid_mask
-                )
+                output = blocks[index](output, block_modulations[index], rotary_phases, valid_mask)
         if indices is None:
             if residual is not None:
                 self.front_residuals = residual
@@ -223,9 +209,7 @@ class BlockCache:
         else:
             assert residual is not None and self.front_residuals is not None
             assert self.middle_residuals is not None
-            self.front_residuals.index_copy_(
-                0, indices, residual.index_select(0, indices)
-            )
+            self.front_residuals.index_copy_(0, indices, residual.index_select(0, indices))
             self.middle_residuals.index_copy_(0, indices, output - packed)
             result = front + self.middle_residuals
             result.index_copy_(0, indices, output)
@@ -271,9 +255,7 @@ def warm_block_cache_kernels(
     decisions = torch.empty((1,), dtype=torch.bool, device=device)
     indices = torch.empty((1,), dtype=torch.int64, device=device)
     rows_limit = max(CACHE_ROWS_BLOCK_MIN, triton.next_power_of_2(max(1, capped_rows)))
-    samples_limit = max(
-        CACHE_SAMPLES_BLOCK_MIN, triton.next_power_of_2(max(1, max_samples))
-    )
+    samples_limit = max(CACHE_SAMPLES_BLOCK_MIN, triton.next_power_of_2(max(1, max_samples)))
     rows_block = CACHE_ROWS_BLOCK_MIN
     while rows_block <= rows_limit:
         samples_block = CACHE_SAMPLES_BLOCK_MIN

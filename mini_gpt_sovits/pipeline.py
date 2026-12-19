@@ -10,7 +10,6 @@ import uuid
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from functools import partial
-from pathlib import Path
 
 import torch
 
@@ -34,6 +33,7 @@ from mini_gpt_sovits.state import GPTSoVITSState, HandoffEvents, SentenceStream
 from mini_gpt_sovits.t2s.engine import SentenceJob, TextToSemanticEngine
 from mini_gpt_sovits.t2s.model import GPTSoVITSTextToSemanticModel
 from mini_gpt_sovits.vocoder import AudioSink, SpeechJob, Vocoder, load_sovits_config
+
 
 logger = logging.getLogger(__name__)
 
@@ -93,9 +93,7 @@ class Pipeline:
             pass
 
         g2pw = G2PWPredictor.from_directory(checkpoint / "g2pw", device=device, dtype=dtype)
-        bert_encoder = ChineseBertEncoder.from_directory(
-            checkpoint / "bert", device=device, dtype=dtype
-        )
+        bert_encoder = ChineseBertEncoder.from_directory(checkpoint / "bert", device=device, dtype=dtype)
         reference_encoder = ReferenceEncoder.from_directory(
             checkpoint, sovits_config=sovits_config, device=device, dtype=dtype
         )
@@ -168,9 +166,7 @@ class Pipeline:
         self.engine_events = HandoffEvents()
         self.frontend_events = HandoffEvents()
         self.frontend_inbox: queue.SimpleQueue[FrontendWork | None] = queue.SimpleQueue()
-        self.frontend_thread = threading.Thread(
-            target=self.frontend_loop, name="frontend", daemon=True
-        )
+        self.frontend_thread = threading.Thread(target=self.frontend_loop, name="frontend", daemon=True)
         self.lock = threading.Lock()
 
     def start(self) -> None:
@@ -207,9 +203,7 @@ class Pipeline:
             else:
                 first = item.work is None
             if first:
-                item.work = self.preprocessor.prepare_batches(
-                    item.request, stream_first=item.request.stream
-                )
+                item.work = self.preprocessor.prepare_batches(item.request, stream_first=item.request.stream)
             else:
                 pass
             try:
@@ -279,9 +273,7 @@ class Pipeline:
                         max_new_tokens=token_limit,
                         group=item.sink,
                         holdable=(
-                            len(sentences) == 1
-                            and not item.request.stream
-                            and state.speaker_embedding is not None
+                            len(sentences) == 1 and not item.request.stream and state.speaker_embedding is not None
                         ),
                         on_finished=partial(self.sentence_finished, job),
                     )
@@ -301,18 +293,13 @@ class Pipeline:
                 break
             else:
                 state.ready_sentences += 1
-        complete = (
-            state.ready_sentences == len(state.sentences) and state.resume_frontend is None
-        )
+        complete = state.ready_sentences == len(state.sentences) and state.resume_frontend is None
         should_notify = (
             stream is not None
             and state.ready_sentences > 0
             and (
                 (stream.emit_chunks and not stream.notified_sentences)
-                or (
-                    not complete
-                    and state.ready_sentences - stream.notified_sentences >= self.prefix_rows
-                )
+                or (not complete and state.ready_sentences - stream.notified_sentences >= self.prefix_rows)
             )
         )
         if (should_notify or complete) and self.engine.stream is not None:

@@ -7,12 +7,11 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+
 SpanLanguage = Literal["zh", "en"]
 RunLabel = Literal["zh", "en", "digit"]
 
-HAN_PATTERN = re.compile(
-    r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]"
-)
+HAN_PATTERN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]")
 LATIN_LETTER_PATTERN = re.compile(r"[A-Za-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f]")
 # note (XXXXRT666): text made solely of Han characters and standard non-digit punctuation stays a single Chinese span.
 PURE_CHINESE_RUN_PATTERN = re.compile(

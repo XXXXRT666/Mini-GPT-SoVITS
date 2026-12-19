@@ -15,6 +15,7 @@ from mini_gpt_sovits.sovits.config import (
 )
 from mini_gpt_sovits.t2s.runner import TextToSemanticState
 
+
 # note (XXXXRT666): far more than the requests one stage can hold between recording a handoff and its consumer waiting on it.
 HANDOFF_EVENT_COUNT = 1024
 
@@ -93,23 +94,17 @@ class GPTSoVITSState:
                 V5_REFERENCE_FRAMES,
             )
 
-    def can_decode_with(
-        self, other: GPTSoVITSState, default_flow_steps: int | None
-    ) -> bool:
+    def can_decode_with(self, other: GPTSoVITSState, default_flow_steps: int | None) -> bool:
         """Different CUDA voices may share a batch when their prompt boundaries and decode settings agree."""
         return (
             self.vocoder_reference_key is not None
             and other.vocoder_reference_key is not None
             and (
                 self.vocoder_reference_key == other.vocoder_reference_key
-                or (
-                    self.reference_spectrogram.is_cuda
-                    and self.prompt_frames == other.prompt_frames
-                )
+                or (self.reference_spectrogram.is_cuda and self.prompt_frames == other.prompt_frames)
             )
             and self.speed == other.speed
             and self.noise_scale == other.noise_scale
-            and (self.flow_steps or default_flow_steps)
-            == (other.flow_steps or default_flow_steps)
+            and (self.flow_steps or default_flow_steps) == (other.flow_steps or default_flow_steps)
             and self.guidance_rate == other.guidance_rate
         )

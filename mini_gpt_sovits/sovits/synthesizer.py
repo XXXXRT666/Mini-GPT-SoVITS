@@ -31,8 +31,9 @@ from mini_gpt_sovits.sovits.text_encoder import (
     TextEncoder,
     speed_adjusted_lengths,
 )
-from mini_gpt_sovits.utils.lru_cache import TensorLruCache
 from mini_gpt_sovits.utils.channels_last_conv import is_channels_last_conv_device
+from mini_gpt_sovits.utils.lru_cache import TensorLruCache
+
 
 CODEBOOK_SIZE = 1024
 SPEAKER_EMBEDDING_CHANNELS = 20480
@@ -61,10 +62,7 @@ class VoiceReference:
 
 def shared_voice(references: list[VoiceReference]) -> bool:
     first = references[0]
-    return all(
-        ref is first or (first.key is not None and ref.key == first.key)
-        for ref in references
-    )
+    return all(ref is first or (first.key is not None and ref.key == first.key) for ref in references)
 
 
 @dataclass(kw_only=True)
@@ -77,9 +75,7 @@ class ContentBatch:
     phone_lengths: list[int]
 
 
-def batch_content(
-    semantic_ids: list[torch.Tensor], phone_ids: list[torch.Tensor]
-) -> ContentBatch:
+def batch_content(semantic_ids: list[torch.Tensor], phone_ids: list[torch.Tensor]) -> ContentBatch:
     assert len(semantic_ids) == len(phone_ids) > 0
     if len(semantic_ids) == 1:
         codes = semantic_ids[0].unsqueeze(0)
@@ -103,18 +99,14 @@ def sample_noise(
 ) -> torch.Tensor:
     """Draw only real frames so each sentence consumes the same random numbers as a standalone decode."""
     rows = [
-        torch.randn(
-            channels, frames, generator=generator, device=device, dtype=torch.float32
-        )
+        torch.randn(channels, frames, generator=generator, device=device, dtype=torch.float32)
         for frames, generator in zip(frame_lengths, generators, strict=True)
     ]
     if len(rows) == 1:
         return rows[0].unsqueeze(0)
     else:
         max_frames = max(frame_lengths)
-        return torch.stack(
-            [F.pad(row, (0, max_frames - row.shape[-1])) for row in rows]
-        )
+        return torch.stack([F.pad(row, (0, max_frames - row.shape[-1])) for row in rows])
 
 
 class SemanticQuantizer(nn.Module):
@@ -125,9 +117,7 @@ class SemanticQuantizer(nn.Module):
         codebook = nn.Module()
         codebook.register_buffer("embed", torch.zeros(CODEBOOK_SIZE, HUBERT_CHANNELS))
         # note (XXXXRT666): nested containers reproduce the checkpoint key vq.layers.0._codebook.embed
-        self.vq = nn.ModuleDict(
-            {"layers": nn.ModuleList([nn.ModuleDict({"_codebook": codebook})])}
-        )
+        self.vq = nn.ModuleDict({"layers": nn.ModuleList([nn.ModuleDict({"_codebook": codebook})])})
 
     @property
     def codebook(self) -> torch.Tensor:
@@ -165,9 +155,7 @@ class SemanticCodec(nn.Module):
 
     def semantic_content(self, semantic_ids: torch.Tensor) -> torch.Tensor:
         """Semantic ids [1, batch, frames] to codewords [batch, 768, 2 * frames] at the HuBERT frame rate."""
-        return torch.repeat_interleave(
-            self.quantizer.decode(semantic_ids), SEMANTIC_FRAME_STRIDE, dim=-1
-        )
+        return torch.repeat_interleave(self.quantizer.decode(semantic_ids), SEMANTIC_FRAME_STRIDE, dim=-1)
 
 
 class SoVITSSynthesizer(SemanticCodec):
@@ -179,9 +167,9 @@ class SoVITSSynthesizer(SemanticCodec):
         self.prior_graphs: list[PriorGraph] = []
         self.version = config.version
         self.sample_rate = config.sampling_rate
-        self.reference_cache = TensorLruCache[
-            tuple[torch.Tensor, torch.Tensor, torch.Tensor]
-        ](max_bytes=TIMBRE_CACHE_BYTES)
+        self.reference_cache = TensorLruCache[tuple[torch.Tensor, torch.Tensor, torch.Tensor]](
+            max_bytes=TIMBRE_CACHE_BYTES
+        )
         self.enc_p = TextEncoder(
             out_channels=config.inter_channels,
             hidden_channels=config.hidden_channels,
@@ -206,14 +194,10 @@ class SoVITSSynthesizer(SemanticCodec):
             hidden_channels=config.hidden_channels,
             timbre_channels=config.gin_channels,
         )
-        self.ref_enc = MelStyleEncoder(
-            in_channels=STYLE_FREQUENCY_BINS, style_vector_channels=config.gin_channels
-        )
+        self.ref_enc = MelStyleEncoder(in_channels=STYLE_FREQUENCY_BINS, style_vector_channels=config.gin_channels)
         if config.uses_speaker_embedding:
             self.sv_emb = nn.Linear(SPEAKER_EMBEDDING_CHANNELS, config.gin_channels)
-            self.ge_to512 = nn.Linear(
-                config.gin_channels, MULTI_REFERENCE_TIMBRE_HIDDEN_CHANNELS
-            )
+            self.ge_to512 = nn.Linear(config.gin_channels, MULTI_REFERENCE_TIMBRE_HIDDEN_CHANNELS)
             self.prelu = nn.PReLU(num_parameters=config.gin_channels)
         else:
             pass
@@ -239,16 +223,11 @@ class SoVITSSynthesizer(SemanticCodec):
         model.dec.to(dtype=dtype)
         if is_channels_last_conv_device(device):
             model.dec.use_channels_last()
-            if (
-                dtype == torch.float16
-                and torch.cuda.get_device_capability(device)[0] >= 8
-            ):
+            if dtype == torch.float16 and torch.cuda.get_device_capability(device)[0] >= 8:
                 model.dec.capture_waveforms(
                     WAVEFORM_FRAME_CAPACITIES,
                     max_batch_size=(
-                        min(max_batch_size, MAX_WAVEFORM_GRAPH_ROWS)
-                        if config.uses_speaker_embedding
-                        else 1
+                        min(max_batch_size, MAX_WAVEFORM_GRAPH_ROWS) if config.uses_speaker_embedding else 1
                     ),
                 )
                 if config.uses_speaker_embedding:
@@ -269,9 +248,7 @@ class SoVITSSynthesizer(SemanticCodec):
             pass
         return model.eval().requires_grad_(False)
 
-    def condition(
-        self, reference: VoiceReference
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def condition(self, reference: VoiceReference) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Style and content conditioning, independent of target phones and speed."""
         cached = self.reference_cache.get(reference.key)
         if cached is not None:
@@ -281,15 +258,9 @@ class SoVITSSynthesizer(SemanticCodec):
             speaker_embedding = reference.speaker_embedding
         timbre_embedding = self.ref_enc(reference.spectrogram[:, :STYLE_FREQUENCY_BINS])
         if self.config.uses_speaker_embedding:
-            assert (
-                speaker_embedding is not None
-            ), f"{self.version} needs a speaker embedding"
-            timbre_embedding = self.prelu(
-                timbre_embedding + self.sv_emb(speaker_embedding).unsqueeze(-1)
-            )
-            content_timbre = self.ge_to512(timbre_embedding.transpose(2, 1)).transpose(
-                2, 1
-            )
+            assert speaker_embedding is not None, f"{self.version} needs a speaker embedding"
+            timbre_embedding = self.prelu(timbre_embedding + self.sv_emb(speaker_embedding).unsqueeze(-1))
+            content_timbre = self.ge_to512(timbre_embedding.transpose(2, 1)).transpose(2, 1)
         else:
             assert speaker_embedding is None, "v2 takes no speaker embedding"
             content_timbre = timbre_embedding
@@ -323,9 +294,7 @@ class SoVITSSynthesizer(SemanticCodec):
         frame_counts = speed_adjusted_lengths(batch.content_lengths, speed)
         device = batch.semantic_ids.device
         frame_lengths = padded_lengths(frame_counts, device)
-        noise = sample_noise(
-            self.config.inter_channels, frame_counts, generators, device
-        )
+        noise = sample_noise(self.config.inter_channels, frame_counts, generators, device)
         for graph in self.prior_graphs:
             if (
                 speed == 1
@@ -333,9 +302,7 @@ class SoVITSSynthesizer(SemanticCodec):
                 and noise.shape[-1] <= graph.noise.shape[-1]
                 and batch.phone_ids.shape[-1] <= graph.phones.shape[-1]
             ):
-                latent = graph.replay(
-                    batch, content_timbre, flow_bias, noise, noise_scale
-                )
+                latent = graph.replay(batch, content_timbre, flow_bias, noise, noise_scale)
                 break
             else:
                 pass
@@ -360,10 +327,7 @@ class SoVITSSynthesizer(SemanticCodec):
             frame_lengths,
         )
         samples_per_frame = math.prod(self.config.upsample_rates)
-        return [
-            waveform[index, 0, : frames * samples_per_frame].float()
-            for index, frames in enumerate(frame_counts)
-        ]
+        return [waveform[index, 0, : frames * samples_per_frame].float() for index, frames in enumerate(frame_counts)]
 
 
 class PriorGraph:
@@ -380,18 +344,10 @@ class PriorGraph:
     ) -> None:
         weight = model.enc_p.ssl_proj.weight
         with torch.cuda.stream(stream):
-            self.codes = weight.new_zeros(
-                (1, rows, frames // SEMANTIC_FRAME_STRIDE), dtype=torch.long
-            )
-            self.phones = weight.new_zeros(
-                (rows, 64 if frames <= 192 else 128), dtype=torch.long
-            )
-            self.timbre = weight.new_zeros(
-                rows, MULTI_REFERENCE_TIMBRE_HIDDEN_CHANNELS, 1
-            )
-            self.flow_bias = model.flow.condition(
-                weight.new_zeros(rows, model.config.gin_channels, 1)
-            )
+            self.codes = weight.new_zeros((1, rows, frames // SEMANTIC_FRAME_STRIDE), dtype=torch.long)
+            self.phones = weight.new_zeros((rows, 64 if frames <= 192 else 128), dtype=torch.long)
+            self.timbre = weight.new_zeros(rows, MULTI_REFERENCE_TIMBRE_HIDDEN_CHANNELS, 1)
+            self.flow_bias = model.flow.condition(weight.new_zeros(rows, model.config.gin_channels, 1))
             self.noise = weight.new_zeros(rows, model.config.inter_channels, frames)
             self.noise_scale = weight.new_zeros(())
             # note (XXXXRT666): unused rows need one valid key to keep softmax finite.
@@ -416,9 +372,7 @@ class PriorGraph:
 
             decode()
             self.graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(
-                self.graph, stream=stream, pool=pool, capture_error_mode="thread_local"
-            ):
+            with torch.cuda.graph(self.graph, stream=stream, pool=pool, capture_error_mode="thread_local"):
                 self.latent = decode()
 
     def replay(

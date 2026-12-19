@@ -15,6 +15,7 @@ from mini_gpt_sovits.sovits.decoder import (
     padded_lengths,
 )
 
+
 HUBERT_CHANNELS = 768
 LAYER_NORM_EPSILON = 1e-5
 RELATIVE_WINDOW_SIZE = 4
@@ -71,9 +72,7 @@ class MultiHeadAttention(nn.Module):
 
     def split_heads(self, projected: torch.Tensor) -> torch.Tensor:
         batch, _, frames = projected.shape
-        return projected.view(
-            batch, self.head_count, self.head_channels, frames
-        ).transpose(2, 3)
+        return projected.view(batch, self.head_count, self.head_channels, frames).transpose(2, 3)
 
     def forward(
         self,
@@ -91,9 +90,7 @@ class MultiHeadAttention(nn.Module):
         if self.window_size is not None:
             assert memory.shape[2] == length, "relative attention is self-attention"
             # note (XXXXRT666): only the learned offsets contribute. Pad or crop the logits after projection.
-            relative_logits = torch.matmul(
-                scaled_query, self.emb_rel_k.unsqueeze(0).transpose(-2, -1)
-            )
+            relative_logits = torch.matmul(scaled_query, self.emb_rel_k.unsqueeze(0).transpose(-2, -1))
             padding = length - 1 - self.window_size
             relative_logits = F.pad(relative_logits, (padding, padding))
             # note (XXXXRT666): key j at query i uses relative column length - 1 + j - i. Start each row one column earlier.
@@ -118,9 +115,7 @@ class MultiHeadAttention(nn.Module):
                 (batch, self.head_count, length, 2 * window + 1),
                 (*padded.stride()[:2], padded.stride(2) + 1, 1),
             )
-            output = output + torch.matmul(
-                relative_weights, self.emb_rel_v.unsqueeze(0)
-            )
+            output = output + torch.matmul(relative_weights, self.emb_rel_v.unsqueeze(0))
         else:
             pass
         output = output.transpose(2, 3).reshape(batch, channels, length)
@@ -133,16 +128,10 @@ class FeedForward(nn.Module):
     def __init__(self, channels: int, filter_channels: int, kernel_size: int) -> None:
         super().__init__()
         assert kernel_size % 2 == 1
-        self.conv_1 = nn.Conv1d(
-            channels, filter_channels, kernel_size, padding=kernel_size // 2
-        )
-        self.conv_2 = nn.Conv1d(
-            filter_channels, channels, kernel_size, padding=kernel_size // 2
-        )
+        self.conv_1 = nn.Conv1d(channels, filter_channels, kernel_size, padding=kernel_size // 2)
+        self.conv_2 = nn.Conv1d(filter_channels, channels, kernel_size, padding=kernel_size // 2)
 
-    def forward(
-        self, hidden_states: torch.Tensor, valid_mask: torch.Tensor | None
-    ) -> torch.Tensor:
+    def forward(self, hidden_states: torch.Tensor, valid_mask: torch.Tensor | None) -> torch.Tensor:
         hidden_states = torch.relu(self.conv_1(mask_padding(hidden_states, valid_mask)))
         return self.conv_2(mask_padding(hidden_states, valid_mask))
 
@@ -161,32 +150,20 @@ class RelativePositionTransformer(nn.Module):
     ) -> None:
         super().__init__()
         self.attn_layers = nn.ModuleList(
-            MultiHeadAttention(hidden_channels, head_count, RELATIVE_WINDOW_SIZE)
-            for _ in range(layer_count)
+            MultiHeadAttention(hidden_channels, head_count, RELATIVE_WINDOW_SIZE) for _ in range(layer_count)
         )
-        self.norm_layers_1 = nn.ModuleList(
-            ChannelLayerNorm(hidden_channels) for _ in range(layer_count)
-        )
+        self.norm_layers_1 = nn.ModuleList(ChannelLayerNorm(hidden_channels) for _ in range(layer_count))
         self.ffn_layers = nn.ModuleList(
-            FeedForward(hidden_channels, filter_channels, kernel_size)
-            for _ in range(layer_count)
+            FeedForward(hidden_channels, filter_channels, kernel_size) for _ in range(layer_count)
         )
-        self.norm_layers_2 = nn.ModuleList(
-            ChannelLayerNorm(hidden_channels) for _ in range(layer_count)
-        )
+        self.norm_layers_2 = nn.ModuleList(ChannelLayerNorm(hidden_channels) for _ in range(layer_count))
 
-    def forward(
-        self, hidden_states: torch.Tensor, valid_mask: torch.Tensor | None
-    ) -> torch.Tensor:
+    def forward(self, hidden_states: torch.Tensor, valid_mask: torch.Tensor | None) -> torch.Tensor:
         for attention, attention_norm, feed_forward, feed_forward_norm in zip(
             self.attn_layers, self.norm_layers_1, self.ffn_layers, self.norm_layers_2
         ):
-            hidden_states = attention_norm(
-                hidden_states + attention(hidden_states, hidden_states, valid_mask)
-            )
-            hidden_states = feed_forward_norm(
-                hidden_states + feed_forward(hidden_states, valid_mask)
-            )
+            hidden_states = attention_norm(hidden_states + attention(hidden_states, hidden_states, valid_mask))
+            hidden_states = feed_forward_norm(hidden_states + feed_forward(hidden_states, valid_mask))
         return hidden_states
 
 
@@ -200,15 +177,9 @@ class MultiReferenceTimbreEncoder(nn.Module):
             MULTI_REFERENCE_TIMBRE_HEADS,
             window_size=None,
         )
-        self.c_pre = nn.Conv1d(
-            content_channels, MULTI_REFERENCE_TIMBRE_HIDDEN_CHANNELS, 1
-        )
-        self.text_pre = nn.Conv1d(
-            content_channels, MULTI_REFERENCE_TIMBRE_HIDDEN_CHANNELS, 1
-        )
-        self.c_post = nn.Conv1d(
-            MULTI_REFERENCE_TIMBRE_HIDDEN_CHANNELS, content_channels, 1
-        )
+        self.c_pre = nn.Conv1d(content_channels, MULTI_REFERENCE_TIMBRE_HIDDEN_CHANNELS, 1)
+        self.text_pre = nn.Conv1d(content_channels, MULTI_REFERENCE_TIMBRE_HIDDEN_CHANNELS, 1)
+        self.c_post = nn.Conv1d(MULTI_REFERENCE_TIMBRE_HIDDEN_CHANNELS, content_channels, 1)
 
     def forward(
         self,
@@ -218,11 +189,7 @@ class MultiReferenceTimbreEncoder(nn.Module):
         phone_mask: torch.Tensor | None,
     ) -> torch.Tensor:
         content = self.c_pre(content)
-        fused = (
-            self.cross_attention(content, self.text_pre(phone_encodings), phone_mask)
-            + content
-            + timbre_embedding
-        )
+        fused = self.cross_attention(content, self.text_pre(phone_encodings), phone_mask) + content + timbre_embedding
         return self.c_post(fused)
 
 
@@ -267,11 +234,7 @@ class TextEncoder(nn.Module):
             kernel_size=kernel_size,
         )
         # note (XXXXRT666): V5 reads the encoder output itself and has no prior projection (out_channels None)
-        self.proj: nn.Conv1d | None = (
-            None
-            if out_channels is None
-            else nn.Conv1d(hidden_channels, out_channels * 2, 1)
-        )
+        self.proj: nn.Conv1d | None = None if out_channels is None else nn.Conv1d(hidden_channels, out_channels * 2, 1)
 
     def encode_masked(
         self,
@@ -282,9 +245,7 @@ class TextEncoder(nn.Module):
         phone_mask: torch.Tensor | None,
     ) -> torch.Tensor:
         hidden_states = self.encoder_ssl(self.ssl_proj(content), content_mask)
-        phone_encodings = self.encoder_text(
-            self.text_embedding(phone_ids).transpose(1, 2), phone_mask
-        )
+        phone_encodings = self.encoder_text(self.text_embedding(phone_ids).transpose(1, 2), phone_mask)
         return self.encoder2(
             self.mrte(hidden_states, phone_encodings, timbre_embedding, phone_mask),
             content_mask,
@@ -301,15 +262,9 @@ class TextEncoder(nn.Module):
         phone_lengths: list[int],
     ) -> torch.Tensor:
         """Hidden states [batch, hidden_channels, frames / speed] before the prior projection."""
-        content_mask = frame_mask(
-            padded_lengths(content_lengths, content.device), content.shape[-1]
-        )
-        phone_mask = frame_mask(
-            padded_lengths(phone_lengths, phone_ids.device), phone_ids.shape[-1]
-        )
-        hidden_states = self.encode_masked(
-            content, phone_ids, timbre_embedding, content_mask, phone_mask
-        )
+        content_mask = frame_mask(padded_lengths(content_lengths, content.device), content.shape[-1])
+        phone_mask = frame_mask(padded_lengths(phone_lengths, phone_ids.device), phone_ids.shape[-1])
+        hidden_states = self.encode_masked(content, phone_ids, timbre_embedding, content_mask, phone_mask)
         output_lengths = speed_adjusted_lengths(content_lengths, speed)
         if speed == 1:
             return hidden_states
@@ -321,9 +276,7 @@ class TextEncoder(nn.Module):
             return torch.cat(
                 [
                     F.pad(
-                        F.interpolate(
-                            row[..., :frames], size=output_frames, mode="linear"
-                        ),
+                        F.interpolate(row[..., :frames], size=output_frames, mode="linear"),
                         (0, max_frames - output_frames),
                     )
                     for row, frames, output_frames in zip(
@@ -347,9 +300,7 @@ class TextEncoder(nn.Module):
         phone_lengths: list[int],
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Returns the prior mean and log-scale, each [batch, out_channels, frames / speed]."""
-        assert (
-            self.proj is not None
-        ), "this encoder was built without a prior projection"
+        assert self.proj is not None, "this encoder was built without a prior projection"
         hidden_states = self.encode(
             content,
             phone_ids,

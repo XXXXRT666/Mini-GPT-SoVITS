@@ -11,6 +11,7 @@ from typing import Generic, TypeVar
 
 import torch
 
+
 V = TypeVar("V")
 
 
@@ -67,8 +68,7 @@ class TensorLruCache(Generic[V]):
                 self.entries[key] = (value, size)
                 self.total_bytes += size
             while self.entries and (
-                self.total_bytes > self.max_bytes
-                or (self.max_items is not None and len(self.entries) > self.max_items)
+                self.total_bytes > self.max_bytes or (self.max_items is not None and len(self.entries) > self.max_items)
             ):
                 _, (_, evicted) = self.entries.popitem(last=False)
                 self.total_bytes -= evicted

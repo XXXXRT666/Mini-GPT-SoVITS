@@ -5,11 +5,10 @@ from __future__ import annotations
 
 import re
 
+
 PUNCTUATION: tuple[str, ...] = ("!", "?", "…", ",", ".", "-")
 PUNCTUATION_CLASS = "".join(re.escape(mark) for mark in PUNCTUATION)
-CONSECUTIVE_PUNCTUATION_PATTERN = re.compile(
-    f"([{PUNCTUATION_CLASS}])([{PUNCTUATION_CLASS}])+"
-)
+CONSECUTIVE_PUNCTUATION_PATTERN = re.compile(f"([{PUNCTUATION_CLASS}])([{PUNCTUATION_CLASS}])+")
 
 # note (XXXXRT666): the 732-entry table both checkpoints index, in checkpoint order.
 SYMBOLS: tuple[str, ...] = (

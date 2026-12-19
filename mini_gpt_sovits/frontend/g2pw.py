@@ -23,6 +23,7 @@ from mini_gpt_sovits.encoders.bert_graph import (
 from mini_gpt_sovits.frontend.g2pw_model import G2PWModel
 from mini_gpt_sovits.frontend.symbols import PUNCTUATION
 
+
 POLYPHONIC_CHARACTERS_FILE = "POLYPHONIC_CHARS.txt"
 MONOPHONIC_CHARACTERS_FILE = "MONOPHONIC_CHARS.txt"
 BOPOMOFO_SYLLABLES_FILE = "bopomofo_to_pinyin_wo_tune_dict.json"
@@ -57,10 +58,7 @@ class PolyphoneQuery:
 
 def read_character_table(path: Path) -> list[tuple[str, str]]:
     lines = path.read_text(encoding="utf-8").strip().split("\n")
-    return [
-        (character, bopomofo)
-        for character, bopomofo in (line.split("\t") for line in lines)
-    ]
+    return [(character, bopomofo) for character, bopomofo in (line.split("\t") for line in lines)]
 
 
 def bopomofo_to_pinyin(bopomofo: str, bopomofo_syllables: dict[str, str]) -> str | None:
@@ -84,9 +82,7 @@ def phrase_tone3_pinyins(phrase: str) -> tuple[str, ...]:
     )
 
 
-def lookup_dictionary_pinyins(
-    sentence: str, character_indices: set[int]
-) -> dict[int, str]:
+def lookup_dictionary_pinyins(sentence: str, character_indices: set[int]) -> dict[int, str]:
     """Segment sentence with pypinyin mmseg and convert only the phrases covering character_indices."""
     resolved: dict[int, str] = {}
     offset = 0
@@ -124,9 +120,7 @@ class G2PWPredictor:
         self.model = model
         self.tokenizer = tokenizer
         self.fast_tokenizer: FastChineseBertTokenizer | None = (
-            FastChineseBertTokenizer(tokenizer)
-            if isinstance(tokenizer, Tokenizer)
-            else None
+            FastChineseBertTokenizer(tokenizer) if isinstance(tokenizer, Tokenizer) else None
         )
         self.simplified_to_traditional = simplified_to_traditional
         self.polyphonic_characters = polyphonic_characters
@@ -137,33 +131,23 @@ class G2PWPredictor:
         self.device = device
 
     @classmethod
-    def from_directory(
-        cls, directory: Path, *, device: torch.device, dtype: torch.dtype
-    ) -> G2PWPredictor:
+    def from_directory(cls, directory: Path, *, device: torch.device, dtype: torch.dtype) -> G2PWPredictor:
         model = G2PWModel.from_pretrained(directory, dtype=dtype).to(device).eval()
         model.enable_fast_encoder()
-        polyphonic_entries = read_character_table(
-            directory / POLYPHONIC_CHARACTERS_FILE
-        )
-        monophonic_entries = read_character_table(
-            directory / MONOPHONIC_CHARACTERS_FILE
-        )
+        polyphonic_entries = read_character_table(directory / POLYPHONIC_CHARACTERS_FILE)
+        monophonic_entries = read_character_table(directory / MONOPHONIC_CHARACTERS_FILE)
         bopomofo_syllables: dict[str, str] = json.loads(
             (directory / BOPOMOFO_SYLLABLES_FILE).read_text(encoding="utf-8")
         )
         labels = sorted({bopomofo for _, bopomofo in polyphonic_entries})
         label_ids = {label: label_id for label_id, label in enumerate(labels)}
         characters = sorted({character for character, _ in polyphonic_entries})
-        character_ids = {
-            character: character_id for character_id, character in enumerate(characters)
-        }
+        character_ids = {character: character_id for character_id, character in enumerate(characters)}
         assert (len(characters), len(labels)) == (
             model.config.num_characters,
             model.config.num_pronunciation_labels,
         )
-        character_label_masks = torch.zeros(
-            (len(characters), len(labels)), dtype=torch.bool
-        )
+        character_label_masks = torch.zeros((len(characters), len(labels)), dtype=torch.bool)
         for character, bopomofo in polyphonic_entries:
             character_label_masks[character_ids[character], label_ids[bopomofo]] = True
 
@@ -179,28 +163,19 @@ class G2PWPredictor:
             },
             character_ids=character_ids,
             character_label_masks=character_label_masks.to(device),
-            label_pinyins=[
-                bopomofo_to_pinyin(label, bopomofo_syllables) for label in labels
-            ],
+            label_pinyins=[bopomofo_to_pinyin(label, bopomofo_syllables) for label in labels],
             device=device,
         )
 
     def predict(self, sentences: list[str]) -> list[list[str | None]]:
         """Returns each character's pinyin with tone number; None where a label has no pinyin."""
         unique_sentences = list(dict.fromkeys(sentences))
-        if len(unique_sentences) > 1 and all(
-            "\n" not in sentence for sentence in unique_sentences
-        ):
-            converted_list = self.simplified_to_traditional.convert(
-                "\n".join(unique_sentences)
-            ).split("\n")
-            traditional_by_sentence = dict(
-                zip(unique_sentences, converted_list, strict=True)
-            )
+        if len(unique_sentences) > 1 and all("\n" not in sentence for sentence in unique_sentences):
+            converted_list = self.simplified_to_traditional.convert("\n".join(unique_sentences)).split("\n")
+            traditional_by_sentence = dict(zip(unique_sentences, converted_list, strict=True))
         else:
             traditional_by_sentence = {
-                sentence: self.simplified_to_traditional.convert(sentence)
-                for sentence in unique_sentences
+                sentence: self.simplified_to_traditional.convert(sentence) for sentence in unique_sentences
             }
 
         results: list[list[str | None]] = []
@@ -231,9 +206,7 @@ class G2PWPredictor:
             if unresolved_indices:
                 # note (XXXXRT666): the dictionary needs phrase context only for characters missing from both tables.
                 if sentence not in dictionary_pinyins:
-                    dictionary_pinyins[sentence] = lookup_dictionary_pinyins(
-                        sentence, set(unresolved_indices)
-                    )
+                    dictionary_pinyins[sentence] = lookup_dictionary_pinyins(sentence, set(unresolved_indices))
                 else:
                     pass
                 resolved = dictionary_pinyins[sentence]
@@ -257,18 +230,14 @@ class G2PWPredictor:
         max_context_tokens = self.model.config.max_position_embeddings
         queries_by_context: dict[str, list[tuple[int, int]]] = {}
         for query_index, query in enumerate(queries):
-            queries_by_context.setdefault(query.context, []).append(
-                (query_index, query.character_index)
-            )
+            queries_by_context.setdefault(query.context, []).append((query_index, query.character_index))
 
         labels = [0] * len(queries)
         if self.model.fast_encoder is not None:
             if self.fast_tokenizer is not None:
                 token_rows, is_direct = self.fast_tokenizer.encode_ids_batch(contexts)
             else:
-                token_rows = [
-                    self.tokenizer.encode(context).ids for context in contexts
-                ]
+                token_rows = [self.tokenizer.encode(context).ids for context in contexts]
                 is_direct = [False] * len(contexts)
             lengths = [len(row) for row in token_rows]
             if max(lengths) > max_context_tokens:
@@ -278,9 +247,7 @@ class G2PWPredictor:
             else:
                 pass
             with torch.inference_mode(), CUDNN_ATTENTION_OFF:
-                flat_hidden_states, row_offsets = self.model.fast_encoder.encode_packed(
-                    token_rows
-                )
+                flat_hidden_states, row_offsets = self.model.fast_encoder.encode_packed(token_rows)
                 query_indices: list[int] = []
                 flat_positions: list[int] = []
                 character_ids: list[int] = []
@@ -301,17 +268,11 @@ class G2PWPredictor:
                             token_position = resolved_position
                         query_indices.append(query_index)
                         flat_positions.append(row_offset + token_position)
-                        character_ids.append(
-                            self.character_ids[context[character_index]]
-                        )
+                        character_ids.append(self.character_ids[context[character_index]])
                 packed_query_inputs = (
-                    host_int64_tensor(flat_positions + character_ids)
-                    .view(2, -1)
-                    .to(self.device, non_blocking=True)
+                    host_int64_tensor(flat_positions + character_ids).view(2, -1).to(self.device, non_blocking=True)
                 )
-                query_position_tensor, query_character_ids = packed_query_inputs.unbind(
-                    0
-                )
+                query_position_tensor, query_character_ids = packed_query_inputs.unbind(0)
                 label_ids = self.model.classify_hidden_states(
                     flat_hidden_states.index_select(0, query_position_tensor),
                     query_character_ids,
@@ -361,13 +322,9 @@ class G2PWPredictor:
                     input_ids=input_ids.to(self.device),
                     attention_mask=attention_mask.to(self.device),
                     text_indices=torch.tensor(text_indices, device=self.device),
-                    query_token_positions=torch.tensor(
-                        token_positions, device=self.device
-                    ),
+                    query_token_positions=torch.tensor(token_positions, device=self.device),
                     query_character_ids=query_character_ids,
-                    candidate_label_masks=self.character_label_masks[
-                        query_character_ids
-                    ],
+                    candidate_label_masks=self.character_label_masks[query_character_ids],
                 )
             for index, label in zip(query_indices, label_ids.tolist(), strict=True):
                 labels[index] = label

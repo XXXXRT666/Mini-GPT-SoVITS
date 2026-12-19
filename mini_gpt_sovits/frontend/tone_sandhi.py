@@ -9,6 +9,7 @@ from typing import NamedTuple
 import jieba_fast
 from pypinyin import Style, lazy_pinyin
 
+
 MUST_NEUTRAL_TONE_WORDS = frozenset(
     (
         "麻烦 麻利 鸳鸯 高粱 骨头 骆驼 马虎 首饰 馒头 馄饨 风筝 难为 队伍 阔气 "
@@ -63,9 +64,7 @@ class TaggedWord(NamedTuple):
 
 @lru_cache(maxsize=65536)
 def cached_word_finals(word: str) -> tuple[str, ...]:
-    return tuple(
-        lazy_pinyin(word, neutral_tone_with_five=True, style=Style.FINALS_TONE3)
-    )
+    return tuple(lazy_pinyin(word, neutral_tone_with_five=True, style=Style.FINALS_TONE3))
 
 
 def is_all_third_tone(finals: list[str] | tuple[str, ...]) -> bool:
@@ -108,9 +107,7 @@ def merge_yi(words: list[TaggedWord]) -> list[TaggedWord]:
             and words[i + 1].part_of_speech == "v"
         ):
             previous = reduplicated_words[-1]
-            reduplicated_words[-1] = TaggedWord(
-                previous.word + "一" + words[i + 1].word, previous.part_of_speech
-            )
+            reduplicated_words[-1] = TaggedWord(previous.word + "一" + words[i + 1].word, previous.part_of_speech)
             i += 2
         else:
             reduplicated_words.append(TaggedWord(word, part_of_speech))
@@ -134,16 +131,12 @@ def merge_reduplication(words: list[TaggedWord]) -> list[TaggedWord]:
     return merged_words
 
 
-def merge_into_previous(
-    words: list[TaggedWord], should_merge: list[bool]
-) -> list[TaggedWord]:
+def merge_into_previous(words: list[TaggedWord], should_merge: list[bool]) -> list[TaggedWord]:
     merged_words: list[TaggedWord] = []
     for tagged_word, merge in zip(words, should_merge):
         if merge:
             previous = merged_words[-1]
-            merged_words[-1] = TaggedWord(
-                previous.word + tagged_word.word, previous.part_of_speech
-            )
+            merged_words[-1] = TaggedWord(previous.word + tagged_word.word, previous.part_of_speech)
         else:
             merged_words.append(tagged_word)
     return merged_words
@@ -167,22 +160,15 @@ def merge_third_tones(
     try:
         for i in range(1, len(words)):
             if require_whole_words:
-                has_third_tone_junction = is_all_third_tone(
-                    word_finals[i - 1]
-                ) and is_all_third_tone(word_finals[i])
+                has_third_tone_junction = is_all_third_tone(word_finals[i - 1]) and is_all_third_tone(word_finals[i])
             else:
-                has_third_tone_junction = (
-                    word_finals[i - 1][-1][-1] == "3" and word_finals[i][0][-1] == "3"
-                )
+                has_third_tone_junction = word_finals[i - 1][-1][-1] == "3" and word_finals[i][0][-1] == "3"
             previous_word = words[i - 1].word
             should_merge[i] = (
                 has_third_tone_junction
                 and not should_merge[i - 1]
-                and not (
-                    len(previous_word) == 2 and previous_word[0] == previous_word[1]
-                )
-                and len(previous_word) + len(words[i].word)
-                <= MAX_THIRD_TONE_MERGED_CHARACTERS
+                and not (len(previous_word) == 2 and previous_word[0] == previous_word[1])
+                and len(previous_word) + len(words[i].word) <= MAX_THIRD_TONE_MERGED_CHARACTERS
             )
     except IndexError:
         # note (XXXXRT666): a syllable without a final (such as 噷) leaves this pass unmerged.
@@ -190,9 +176,7 @@ def merge_third_tones(
     return merge_into_previous(words, should_merge)
 
 
-def merge_for_tone_sandhi(
-    words: list[TaggedWord], dictionary_finals: dict[str, list[str]]
-) -> list[TaggedWord]:
+def merge_for_tone_sandhi(words: list[TaggedWord], dictionary_finals: dict[str, list[str]]) -> list[TaggedWord]:
     """Merges segmented words so that tone sandhi sees 不, 一, 儿 and third-tone runs whole."""
     if any(tagged_word.word == "不" for tagged_word in words):
         words = merge_bu(words)
@@ -227,9 +211,7 @@ def bu_sandhi(word: str, finals: list[str]) -> list[str]:
 
 
 def yi_sandhi(word: str, finals: list[str]) -> list[str]:
-    if "一" in word and all(
-        character.isnumeric() for character in word if character != "一"
-    ):
+    if "一" in word and all(character.isnumeric() for character in word if character != "一"):
         pass
     elif len(word) == 3 and word[1] == "一" and word[0] == word[-1]:
         finals[1] = finals[1][:-1] + "5"
@@ -255,9 +237,7 @@ class ToneSandhi:
         self.word_tokenizer = word_tokenizer
         self.split_word_cache: dict[str, tuple[str, str]] = {}
 
-    def modified_tone(
-        self, word: str, part_of_speech: str, finals: list[str]
-    ) -> list[str]:
+    def modified_tone(self, word: str, part_of_speech: str, finals: list[str]) -> list[str]:
         if "不" in word:
             finals = bu_sandhi(word, finals)
         else:
@@ -291,9 +271,7 @@ class ToneSandhi:
             pass
         return result
 
-    def neutral_tone_sandhi(
-        self, word: str, part_of_speech: str, finals: list[str]
-    ) -> list[str]:
+    def neutral_tone_sandhi(self, word: str, part_of_speech: str, finals: list[str]) -> list[str]:
         for j in range(1, len(word)):
             if (
                 word[j] == word[j - 1]
@@ -306,9 +284,7 @@ class ToneSandhi:
         measure_word_index = word.find("个")
         if word[-1] in NEUTRAL_SENTENCE_FINAL_PARTICLES or word[-1] in "的地得":
             finals[-1] = finals[-1][:-1] + "5"
-        elif (
-            len(word) == 1 and word in "了着过" and part_of_speech in {"ul", "uz", "ug"}
-        ):
+        elif len(word) == 1 and word in "了着过" and part_of_speech in {"ul", "uz", "ug"}:
             finals[-1] = finals[-1][:-1] + "5"
         elif (
             len(word) > 1
@@ -317,18 +293,13 @@ class ToneSandhi:
             and word not in MUST_NOT_NEUTRAL_TONE_WORDS
         ):
             finals[-1] = finals[-1][:-1] + "5"
-        elif (
-            len(word) > 1 and word[-1] in "上下里" and part_of_speech in {"s", "l", "f"}
-        ):
+        elif len(word) > 1 and word[-1] in "上下里" and part_of_speech in {"s", "l", "f"}:
             finals[-1] = finals[-1][:-1] + "5"
         elif len(word) > 1 and word[-1] in "来去" and word[-2] in "上下进出回过起开":
             finals[-1] = finals[-1][:-1] + "5"
         elif (
             measure_word_index >= 1
-            and (
-                word[measure_word_index - 1].isnumeric()
-                or word[measure_word_index - 1] in MEASURE_WORD_GE_PREFIXES
-            )
+            and (word[measure_word_index - 1].isnumeric() or word[measure_word_index - 1] in MEASURE_WORD_GE_PREFIXES)
         ) or word == "个":
             finals[measure_word_index] = finals[measure_word_index][:-1] + "5"
         elif word in MUST_NEUTRAL_TONE_WORDS or word[-2:] in MUST_NEUTRAL_TONE_WORDS:
@@ -343,13 +314,8 @@ class ToneSandhi:
             pass
         first_subword, second_subword = self.split_word(word)
         split_finals = [finals[: len(first_subword)], finals[len(first_subword) :]]
-        for subword, subword_finals in zip(
-            (first_subword, second_subword), split_finals
-        ):
-            if (
-                subword in MUST_NEUTRAL_TONE_WORDS
-                or subword[-2:] in MUST_NEUTRAL_TONE_WORDS
-            ):
+        for subword, subword_finals in zip((first_subword, second_subword), split_finals):
+            if subword in MUST_NEUTRAL_TONE_WORDS or subword[-2:] in MUST_NEUTRAL_TONE_WORDS:
                 subword_finals[-1] = subword_finals[-1][:-1] + "5"
             else:
                 pass
@@ -379,9 +345,7 @@ class ToneSandhi:
                 if is_all_third_tone(second_finals) and len(second_finals) == 2:
                     second_finals[0] = second_finals[0][:-1] + "2"
                 elif (
-                    not is_all_third_tone(second_finals)
-                    and second_finals[0][-1] == "3"
-                    and first_finals[-1][-1] == "3"
+                    not is_all_third_tone(second_finals) and second_finals[0][-1] == "3" and first_finals[-1][-1] == "3"
                 ):
                     first_finals[-1] = first_finals[-1][:-1] + "2"
                 else:

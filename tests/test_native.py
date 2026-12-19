@@ -12,8 +12,17 @@ def test_only_given_flags_reach_the_server(tmp_path):
         ["--model", "m", "--port", "9000", "--max-queued-requests", "0", "--semantic-bits", "16", "--full-precision"]
     )
     assert native.server_arguments(args, tmp_path) == [
-        "--model-path", str(tmp_path), "--host", "127.0.0.1", "--port", "9000",
-        "--max-queued-requests", "0", "--semantic-bits", "16", "--full-precision",
+        "--model-path",
+        str(tmp_path),
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "9000",
+        "--max-queued-requests",
+        "0",
+        "--semantic-bits",
+        "16",
+        "--full-precision",
     ]
 
 

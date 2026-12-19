@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal, get_args
 
+
 SoVITSVersion = Literal["v2", "v2Pro", "v2ProPlus", "v5dev", "v5turbo"]
 DEFAULT_SENTENCE_BATCH_SIZE = 4
 # note (XXXXRT666): semantic codes advance at 25 Hz, content features at 50 Hz and V5 mel frames at 100 Hz.

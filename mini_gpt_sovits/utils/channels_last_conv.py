@@ -55,15 +55,11 @@ def channels_last_conv1d(
     divisible by the stride, the first length rows over the input's phases."""
     dilation = conv.dilation[0]
     stride = conv.stride[0]
-    assert stride == 1 or (
-        dilation == 1 and conv.groups == 1
-    ), "a strided conv folds undilated and ungrouped"
+    assert stride == 1 or (dilation == 1 and conv.groups == 1), "a strided conv folds undilated and ungrouped"
     if stride > 1:
         batch_size, padded_length, channels = hidden_states.shape
         assert padded_length % stride == 0, "the phases fold whole"
-        phases = hidden_states.view(
-            batch_size, padded_length // stride, stride * channels
-        )
+        phases = hidden_states.view(batch_size, padded_length // stride, stride * channels)
         output = F.conv2d(
             phases.transpose(1, 2).unsqueeze(2),
             weight.unsqueeze(2),
@@ -90,11 +86,7 @@ def channels_last_conv1d(
             bias,
             groups=conv.groups,
         )
-        return (
-            output.permute(0, 2, 3, 1)
-            .reshape(batch_size, -1, output.shape[1])[:, :length]
-            .contiguous()
-        )
+        return output.permute(0, 2, 3, 1).reshape(batch_size, -1, output.shape[1])[:, :length].contiguous()
 
 
 def channels_last_conv_transpose1d(

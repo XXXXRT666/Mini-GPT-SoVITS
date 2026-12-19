@@ -14,6 +14,7 @@ from mini_gpt_sovits.frontend.chinese_normalization_numbers import (
 )
 from mini_gpt_sovits.frontend.symbols import PUNCTUATION_CLASS
 
+
 PUNCTUATION_REPLACEMENTS = {
     ";": ",",
     "；": ",",
@@ -26,12 +27,8 @@ PUNCTUATION_REPLACEMENTS = {
     "？": "?",
 }
 # note (XXXXRT666): a colon or comma between two digits is left for the time and number rules, and a curly apostrophe only counts inside a word.
-PUNCTUATION_REPLACEMENT_PATTERN = re.compile(
-    r"[;；。！？]|(?<!\d)[:：，]|[:：，](?!\d)|(?<=[A-Za-z])’(?=[A-Za-z])"
-)
-REPEATED_PUNCTUATION_PATTERN = re.compile(
-    rf"([{PUNCTUATION_CLASS}\s])([{PUNCTUATION_CLASS}])+"
-)
+PUNCTUATION_REPLACEMENT_PATTERN = re.compile(r"[;；。！？]|(?<!\d)[:：，]|[:：，](?!\d)|(?<=[A-Za-z])’(?=[A-Za-z])")
+REPEATED_PUNCTUATION_PATTERN = re.compile(rf"([{PUNCTUATION_CLASS}\s])([{PUNCTUATION_CLASS}])+")
 
 ARITHMETIC_PATTERN = re.compile(
     rf"(?P<left>{ARITHMETIC_OPERAND_TEXT})\s+(?P<operator>[+\-×÷=])\s+(?P<right>{ARITHMETIC_OPERAND_TEXT})"
@@ -47,9 +44,7 @@ NEGATIVE_INTEGER_PATTERN = re.compile(r"(?<!\S)-(\d+)")
 COMMA_NUMBER_PATTERN = re.compile(r"[0-9][0-9,]+[0-9]")
 TIME_PATTERN = re.compile(r"\b([01]?[0-9]|2[0-3]):([0-5][0-9])\b")
 # note (XXXXRT666): s after a number ending in 0 is a decade (1990s, 20s), not seconds.
-MEASUREMENT_PATTERN = re.compile(
-    r"\b([0-9]+(\.[0-9]+)?(m|km|km/h|ft|L|tbsp|tsp|h|min|(?<!0)s|°C|°F))\b"
-)
+MEASUREMENT_PATTERN = re.compile(r"\b([0-9]+(\.[0-9]+)?(m|km|km/h|ft|L|tbsp|tsp|h|min|(?<!0)s|°C|°F))\b")
 MEASUREMENT_NAMES = {
     "m": ("meter", "meters"),
     "km": ("kilometer", "kilometers"),
@@ -89,12 +84,8 @@ class CurrencyNames:
     subunits: str
 
 
-POUND_NAMES = CurrencyNames(
-    unit="pound", units="pounds", subunit="penny", subunits="pence"
-)
-DOLLAR_NAMES = CurrencyNames(
-    unit="dollar", units="dollars", subunit="cent", subunits="cents"
-)
+POUND_NAMES = CurrencyNames(unit="pound", units="pounds", subunit="penny", subunits="pence")
+DOLLAR_NAMES = CurrencyNames(unit="dollar", units="dollars", subunit="cent", subunits="cents")
 
 
 def spell_currency(amount: str, names: CurrencyNames) -> str:
@@ -134,9 +125,7 @@ def spell_time(match: re.Match[str], number_speller: inflect.engine) -> str:
 
 def spell_measurement(match: re.Match[str]) -> str:
     quantity, unit = match.group(1), match.group(3)
-    is_singular = (
-        match.group(2) is None and int(quantity.replace(unit, "").replace(".", "")) == 1
-    )
+    is_singular = match.group(2) is None and int(quantity.replace(unit, "").replace(".", "")) == 1
     unit_name = MEASUREMENT_NAMES[unit][0 if is_singular else 1]
     return quantity.replace(unit, f" {unit_name}")
 
@@ -154,9 +143,7 @@ def spell_fraction(match: re.Match[str], number_speller: inflect.engine) -> str:
     elif denominator == 1:
         return numerator_words
     else:
-        denominator_words = number_speller.ordinal(
-            number_speller.number_to_words(denominator)
-        )
+        denominator_words = number_speller.ordinal(number_speller.number_to_words(denominator))
         plural_suffix = "s" if numerator > 1 else ""
         return f"{numerator_words} {denominator_words}{plural_suffix}"
 
@@ -171,64 +158,40 @@ def spell_number(match: re.Match[str], number_speller: inflect.engine) -> str:
     elif 1000 < number < 3000 and number % 100 == 0:
         return f"{number_speller.number_to_words(number // 100)} hundred"
     elif 1000 < number < 3000:
-        return number_speller.number_to_words(
-            number, andword="", zero="oh", group=2
-        ).replace(", ", " ")
+        return number_speller.number_to_words(number, andword="", zero="oh", group=2).replace(", ", " ")
     else:
         return number_speller.number_to_words(number, andword="")
 
 
 def normalize_english_text(text: str, number_speller: inflect.engine) -> str:
     """Normalized English text: only letters, spaces and ' . , ? ! - remain."""
-    text = PUNCTUATION_REPLACEMENT_PATTERN.sub(
-        lambda match: PUNCTUATION_REPLACEMENTS[match.group()], text
-    )
+    text = PUNCTUATION_REPLACEMENT_PATTERN.sub(lambda match: PUNCTUATION_REPLACEMENTS[match.group()], text)
     if ARITHMETIC_OPERATOR_PATTERN.search(text) is not None:
         while ARITHMETIC_PATTERN.search(text) is not None:
             text = ARITHMETIC_PATTERN.sub(
-                lambda match: match.group("left")
-                + ARITHMETIC_WORDS[match.group("operator")]
-                + match.group("right"),
+                lambda match: match.group("left") + ARITHMETIC_WORDS[match.group("operator")] + match.group("right"),
                 text,
             )
     else:
         pass
     if ASCII_DIGIT_PATTERN.search(text) is not None:
         text = NEGATIVE_INTEGER_PATTERN.sub(r"negative \1", text)
-        text = COMMA_NUMBER_PATTERN.sub(
-            lambda match: match.group().replace(",", ""), text
-        )
+        text = COMMA_NUMBER_PATTERN.sub(lambda match: match.group().replace(",", ""), text)
         text = TIME_PATTERN.sub(lambda match: spell_time(match, number_speller), text)
         text = MEASUREMENT_PATTERN.sub(spell_measurement, text)
-        text = POUNDS_PREFIX_PATTERN.sub(
-            lambda match: spell_currency(match.group(1), POUND_NAMES), text
-        )
-        text = POUNDS_SUFFIX_PATTERN.sub(
-            lambda match: spell_currency(match.group(1), POUND_NAMES), text
-        )
-        text = DOLLARS_PREFIX_PATTERN.sub(
-            lambda match: spell_currency(match.group(1), DOLLAR_NAMES), text
-        )
-        text = DOLLARS_SUFFIX_PATTERN.sub(
-            lambda match: spell_currency(match.group(1), DOLLAR_NAMES), text
-        )
+        text = POUNDS_PREFIX_PATTERN.sub(lambda match: spell_currency(match.group(1), POUND_NAMES), text)
+        text = POUNDS_SUFFIX_PATTERN.sub(lambda match: spell_currency(match.group(1), POUND_NAMES), text)
+        text = DOLLARS_PREFIX_PATTERN.sub(lambda match: spell_currency(match.group(1), DOLLAR_NAMES), text)
+        text = DOLLARS_SUFFIX_PATTERN.sub(lambda match: spell_currency(match.group(1), DOLLAR_NAMES), text)
         text = DECIMAL_PATTERN.sub(spell_decimal, text)
-        text = FRACTION_PATTERN.sub(
-            lambda match: spell_fraction(match, number_speller), text
-        )
-        text = ORDINAL_PATTERN.sub(
-            lambda match: number_speller.number_to_words(match.group()), text
-        )
-        text = NUMBER_PATTERN.sub(
-            lambda match: spell_number(match, number_speller), text
-        )
+        text = FRACTION_PATTERN.sub(lambda match: spell_fraction(match, number_speller), text)
+        text = ORDINAL_PATTERN.sub(lambda match: number_speller.number_to_words(match.group()), text)
+        text = NUMBER_PATTERN.sub(lambda match: spell_number(match, number_speller), text)
     else:
         pass
     if not text.isascii():
         text = "".join(
-            character
-            for character in unicodedata.normalize("NFD", text)
-            if unicodedata.category(character) != "Mn"
+            character for character in unicodedata.normalize("NFD", text) if unicodedata.category(character) != "Mn"
         )
     else:
         pass

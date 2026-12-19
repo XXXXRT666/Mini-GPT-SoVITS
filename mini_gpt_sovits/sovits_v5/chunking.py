@@ -8,6 +8,7 @@ import torch
 from mini_gpt_sovits.sovits_v5.block_cache import BlockCacheConfig
 from mini_gpt_sovits.sovits_v5.cfm import ConditionalFlowMatching
 
+
 TOTAL_CHUNK_FRAMES = 1000
 MAX_TARGET_CHUNK_FRAMES = 640
 ROLLING_TAIL_FRAMES = 32
@@ -41,15 +42,11 @@ def synthesize_mel(
     for start_frame in range(0, frames, chunk_frames):
         end_frame = min(start_frame + chunk_frames, frames)
         frame_lengths = [
-            reference_frames + min(length, end_frame) - start_frame
-            for length in target_lengths
-            if length > start_frame
+            reference_frames + min(length, end_frame) - start_frame for length in target_lengths if length > start_frame
         ]
         active = len(frame_lengths)
         target_chunk = target_features[:active, :, start_frame:end_frame]
-        conditioning = torch.cat(
-            (prompt_features[:active], target_chunk), dim=-1
-        ).transpose(1, 2)
+        conditioning = torch.cat((prompt_features[:active], target_chunk), dim=-1).transpose(1, 2)
         generated_mel = flow.sample(
             conditioning,
             prompt_mel[:active],
@@ -66,9 +63,7 @@ def synthesize_mel(
         else:
             pass
         # note (XXXXRT666): later chunks keep the reference prompt but end it with this chunk's last frames
-        tail_frames = min(
-            ROLLING_TAIL_FRAMES, reference_frames, generated_mel.shape[-1]
-        )
+        tail_frames = min(ROLLING_TAIL_FRAMES, reference_frames, generated_mel.shape[-1])
         prefix_frames = reference_frames - tail_frames
         prompt_mel = torch.cat(
             (

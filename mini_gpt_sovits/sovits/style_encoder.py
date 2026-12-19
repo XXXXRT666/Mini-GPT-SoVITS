@@ -9,6 +9,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+
 STYLE_HIDDEN_CHANNELS = 128
 STYLE_KERNEL_SIZE = 5
 STYLE_HEADS = 2
@@ -30,9 +31,7 @@ class ConvNorm(nn.Module):
 
     def __init__(self, in_channels: int, out_channels: int, kernel_size: int) -> None:
         super().__init__()
-        self.conv = nn.Conv1d(
-            in_channels, out_channels, kernel_size, padding=kernel_size // 2
-        )
+        self.conv = nn.Conv1d(in_channels, out_channels, kernel_size, padding=kernel_size // 2)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         return self.conv(hidden_states)
@@ -67,9 +66,7 @@ class StyleSelfAttention(nn.Module):
 
     def split_heads(self, projected: torch.Tensor) -> torch.Tensor:
         batch, frames, _ = projected.shape
-        return projected.view(
-            batch, frames, self.head_count, self.head_channels
-        ).transpose(1, 2)
+        return projected.view(batch, frames, self.head_count, self.head_channels).transpose(1, 2)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         batch, frames, channels = hidden_states.shape

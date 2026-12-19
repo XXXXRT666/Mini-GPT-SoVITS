@@ -25,30 +25,20 @@ from mini_gpt_sovits.frontend.text_frontend import TextSegment
 class ChineseBertEncoder:
     """Output of encoder layer 22 of chinese-roberta-wwm-ext-large, repeated per character's phones."""
 
-    def __init__(
-        self, *, tokenizer: Tokenizer, model: BertModel, device: torch.device
-    ) -> None:
+    def __init__(self, *, tokenizer: Tokenizer, model: BertModel, device: torch.device) -> None:
         self.tokenizer = tokenizer
         self.fast_tokenizer: FastChineseBertTokenizer | None = (
-            FastChineseBertTokenizer(tokenizer)
-            if isinstance(tokenizer, Tokenizer)
-            else None
+            FastChineseBertTokenizer(tokenizer) if isinstance(tokenizer, Tokenizer) else None
         )
         self.model = model
         self.graphs: list[BertGraph] = []
-        self.fast_encoder: FastBertEncoder | None = (
-            FastBertEncoder(model) if supports_fast_bert(model) else None
-        )
+        self.fast_encoder: FastBertEncoder | None = FastBertEncoder(model) if supports_fast_bert(model) else None
         self.device = device
 
     @classmethod
-    def from_directory(
-        cls, directory: Path, *, device: torch.device, dtype: torch.dtype
-    ) -> ChineseBertEncoder:
+    def from_directory(cls, directory: Path, *, device: torch.device, dtype: torch.dtype) -> ChineseBertEncoder:
         tokenizer = Tokenizer.from_file(str(directory / "tokenizer.json"))
-        model = BertModel.from_pretrained(
-            directory, dtype=dtype, add_pooling_layer=False
-        )
+        model = BertModel.from_pretrained(directory, dtype=dtype, add_pooling_layer=False)
         return cls(tokenizer=tokenizer, model=model.to(device).eval(), device=device)
 
     @CUDNN_ATTENTION_OFF
@@ -56,9 +46,7 @@ class ChineseBertEncoder:
     def phone_features(self, segments: list[TextSegment]) -> torch.Tensor:
         """Return [hidden_size, total_phones] in BERT's dtype, with zeros for non-Chinese segments."""
         config = self.model.config
-        chinese_indices = [
-            index for index, segment in enumerate(segments) if segment.language == "zh"
-        ]
+        chinese_indices = [index for index, segment in enumerate(segments) if segment.language == "zh"]
         if not chinese_indices:
             return torch.zeros(
                 config.hidden_size,
@@ -72,9 +60,7 @@ class ChineseBertEncoder:
             pass
         chinese_texts = [segments[index].normalized_text for index in chinese_indices]
         if isinstance(self.tokenizer, Tokenizer):
-            tokens = [
-                encoding.ids for encoding in self.tokenizer.encode_batch(chinese_texts)
-            ]
+            tokens = [encoding.ids for encoding in self.tokenizer.encode_batch(chinese_texts)]
         else:
             tokens = [self.tokenizer.encode(text).ids for text in chinese_texts]
         token_counts = [len(row) for row in tokens]
@@ -93,12 +79,8 @@ class ChineseBertEncoder:
             if min(lengths) == width:
                 mask = None
             else:
-                mask = (torch.arange(width) < torch.tensor(lengths)[:, None]).to(
-                    self.device, non_blocking=True
-                )
-                rows = [
-                    row + [config.pad_token_id] * (width - len(row)) for row in rows
-                ]
+                mask = (torch.arange(width) < torch.tensor(lengths)[:, None]).to(self.device, non_blocking=True)
+                rows = [row + [config.pad_token_id] * (width - len(row)) for row in rows]
             hidden = bert_hidden_states(
                 self.model,
                 self.graphs,
@@ -115,9 +97,7 @@ class ChineseBertEncoder:
                 character_features = hidden[row, 1 : 1 + len(word_to_phone_counts)]
                 features[index] = torch.repeat_interleave(
                     character_features,
-                    torch.tensor(word_to_phone_counts).to(
-                        self.device, non_blocking=True
-                    ),
+                    torch.tensor(word_to_phone_counts).to(self.device, non_blocking=True),
                     dim=0,
                     output_size=sum(word_to_phone_counts),
                 ).T
@@ -138,21 +118,15 @@ class ChineseBertEncoder:
             dim=1,
         )
 
-    def fast_phone_features(
-        self, segments: list[TextSegment], chinese_indices: list[int]
-    ) -> torch.Tensor:
+    def fast_phone_features(self, segments: list[TextSegment], chinese_indices: list[int]) -> torch.Tensor:
         """Deduplicate Chinese spans, run packed varlen BERT once, and gather per-phone vectors on GPU."""
         assert self.fast_encoder is not None
         config = self.model.config
-        unique_texts = list(
-            dict.fromkeys(segments[index].normalized_text for index in chinese_indices)
-        )
+        unique_texts = list(dict.fromkeys(segments[index].normalized_text for index in chinese_indices))
         if self.fast_tokenizer is not None:
             unique_token_rows, _ = self.fast_tokenizer.encode_ids_batch(unique_texts)
         else:
-            unique_token_rows = [
-                self.tokenizer.encode(text).ids for text in unique_texts
-            ]
+            unique_token_rows = [self.tokenizer.encode(text).ids for text in unique_texts]
         unique_lengths = [len(row) for row in unique_token_rows]
         max_width = max(unique_lengths)
         if max_width > config.max_position_embeddings:
@@ -161,13 +135,8 @@ class ChineseBertEncoder:
             )
         else:
             pass
-        flat_hidden_states, row_offsets = self.fast_encoder.encode_packed(
-            unique_token_rows
-        )
-        text_locations = {
-            text: (row_offsets[index], unique_lengths[index])
-            for index, text in enumerate(unique_texts)
-        }
+        flat_hidden_states, row_offsets = self.fast_encoder.encode_packed(unique_token_rows)
+        text_locations = {text: (row_offsets[index], unique_lengths[index]) for index, text in enumerate(unique_texts)}
         has_non_chinese = len(chinese_indices) < len(segments)
         gather_positions: list[int] = []
         destination_positions: list[int] = []
@@ -191,28 +160,18 @@ class ChineseBertEncoder:
                     else:
                         gather_positions.extend([token_position] * repeat_count)
                 if has_non_chinese:
-                    destination_positions.extend(
-                        range(
-                            total_phone_count, total_phone_count + segment_phone_count
-                        )
-                    )
+                    destination_positions.extend(range(total_phone_count, total_phone_count + segment_phone_count))
                 else:
                     pass
                 total_phone_count += segment_phone_count
             else:
                 total_phone_count += len(segment.phone_ids)
-        gather_index_tensor = host_int64_tensor(gather_positions).to(
-            self.device, non_blocking=True
-        )
+        gather_index_tensor = host_int64_tensor(gather_positions).to(self.device, non_blocking=True)
         gathered_features = flat_hidden_states.index_select(0, gather_index_tensor)
         if not has_non_chinese:
             return gathered_features.T.contiguous()
         else:
-            output = gathered_features.new_zeros(
-                (total_phone_count, config.hidden_size)
-            )
-            destination_index_tensor = host_int64_tensor(destination_positions).to(
-                self.device, non_blocking=True
-            )
+            output = gathered_features.new_zeros((total_phone_count, config.hidden_size))
+            destination_index_tensor = host_int64_tensor(destination_positions).to(self.device, non_blocking=True)
             output.index_copy_(0, destination_index_tensor, gathered_features)
             return output.T.contiguous()

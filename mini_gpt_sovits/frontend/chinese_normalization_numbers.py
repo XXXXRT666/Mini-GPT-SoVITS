@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 
+
 DIGIT_WORDS = "零一二三四五六七八九"
 # note (XXXXRT666): place-value unit by the number of digits below it.
 PLACE_UNIT_WORDS = {1: "十", 2: "百", 3: "千", 4: "万", 8: "亿"}
@@ -47,9 +48,7 @@ ARITHMETIC_PATTERN = re.compile(
 )
 SUPERSCRIPT_POWER_PATTERN = re.compile(f"{SUPERSCRIPT_CLASS}+")
 DECIMAL_NUMBER_PATTERN = re.compile(r"-?\d+\.\d+|\.\d+")
-COUNTED_NUMBER_PATTERN = re.compile(
-    rf"(?P<digits>\d+)(?P<approximation>[多余几+])?(?={MEASURE_WORD_TEXT})"
-)
+COUNTED_NUMBER_PATTERN = re.compile(rf"(?P<digits>\d+)(?P<approximation>[多余几+])?(?={MEASURE_WORD_TEXT})")
 NUMBER_PATTERN = re.compile(NUMBER_TEXT)
 NUMBER_RANGE_PATTERN = re.compile(
     rf"(?<!{DIGIT_OR_OPERATOR_CLASS})(?P<start>-?\d+(?:\.\d+)?)[-~](?P<end>-?\d+(?:\.\d+)?)(?!{DIGIT_OR_OPERATOR_CLASS})"
@@ -70,13 +69,9 @@ def verbalize_place_values(digits: str) -> str:
         return ""
     elif len(significant_digits) == 1:
         has_skipped_zeros = len(significant_digits) < len(digits)
-        return ("零" if has_skipped_zeros else "") + verbalize_digits(
-            significant_digits
-        )
+        return ("零" if has_skipped_zeros else "") + verbalize_digits(significant_digits)
     else:
-        unit_power = max(
-            power for power in PLACE_UNIT_WORDS if power < len(significant_digits)
-        )
+        unit_power = max(power for power in PLACE_UNIT_WORDS if power < len(significant_digits))
         higher_words = verbalize_place_values(digits[:-unit_power])
         lower_words = verbalize_place_values(digits[-unit_power:])
         return higher_words + PLACE_UNIT_WORDS[unit_power] + lower_words

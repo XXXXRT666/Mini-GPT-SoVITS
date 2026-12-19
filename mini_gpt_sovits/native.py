@@ -12,6 +12,7 @@ from huggingface_hub import snapshot_download
 
 from mini_gpt_sovits.checkpoint import COMPONENT_PATTERNS, resolve_snapshot
 
+
 SERVER_ENV = "MINI_GPT_SOVITS_NATIVE_SERVER"
 DEFAULT_SERVER = Path(__file__).resolve().parents[1] / "native" / "out" / "bin" / "gpt_sovits_server"
 
@@ -63,17 +64,32 @@ def server_arguments(args: argparse.Namespace, directory: Path) -> list[str]:
 
 def parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="mini-gpt-sovits", description=__doc__)
-    parser.add_argument("--model", required=True, help="a Hub repository such as XXXXRT/GPT-SoVITS-v2ProPlus, or a local checkpoint directory")
+    parser.add_argument(
+        "--model",
+        required=True,
+        help="a Hub repository such as XXXXRT/GPT-SoVITS-v2ProPlus, or a local checkpoint directory",
+    )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
-    parser.add_argument("--native-server", help="the gpt_sovits_server binary; native/out/bin/gpt_sovits_server by default")
+    parser.add_argument(
+        "--native-server", help="the gpt_sovits_server binary; native/out/bin/gpt_sovits_server by default"
+    )
     parser.add_argument("--model-name", help="refuse requests whose model field names another model")
-    parser.add_argument("--max-queued-requests", type=int, help="requests that may wait behind the running one (2); the rest get 503")
-    parser.add_argument("--request-timeout-s", type=float, help="cancel a request not done this long after it arrives (600)")
-    parser.add_argument("--allowed-local-media-path", help="the directory ref_audio paths may name; without it ref_audio must be a data URI or base64")
+    parser.add_argument(
+        "--max-queued-requests", type=int, help="requests that may wait behind the running one (2); the rest get 503"
+    )
+    parser.add_argument(
+        "--request-timeout-s", type=float, help="cancel a request not done this long after it arrives (600)"
+    )
+    parser.add_argument(
+        "--allowed-local-media-path",
+        help="the directory ref_audio paths may name; without it ref_audio must be a data URI or base64",
+    )
     parser.add_argument("--max-semantic-batch", type=int, help="sentences generated together")
     parser.add_argument("--max-decode-batch", type=int, help="sentences decoded to audio together")
-    parser.add_argument("--semantic-bits", type=int, choices=(6, 16), help="text-to-semantic weights in 6 bits (the default) or float16")
+    parser.add_argument(
+        "--semantic-bits", type=int, choices=(6, 16), help="text-to-semantic weights in 6 bits (the default) or float16"
+    )
     parser.add_argument("--full-precision", action="store_true", help="compute everything in float32")
     return parser
 

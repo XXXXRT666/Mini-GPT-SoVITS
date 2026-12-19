@@ -20,6 +20,7 @@ from mini_gpt_sovits.sovits_v5.dit import (
 )
 from mini_gpt_sovits.sovits_v5.mel import MEL_CHANNELS
 
+
 # note (XXXXRT666): smaller guidance rates are treated as no guidance, so no unconditional pass runs
 MIN_GUIDANCE_RATE = 1e-5
 
@@ -32,9 +33,7 @@ class ConditionalFlowMatching(nn.Module):
         self.estimator = DiffusionTransformer()
         self.default_modulations: StepModulations | None = None
         self.block_graphs: dict[int, list[DiTBlockGraph]] = {}
-        self.cache_graphs: dict[
-            tuple[int, int], dict[int, tuple[DiTBlockGraph, DiTBlockGraph]]
-        ] = {}
+        self.cache_graphs: dict[tuple[int, int], dict[int, tuple[DiTBlockGraph, DiTBlockGraph]]] = {}
 
     def sample(
         self,
@@ -58,16 +57,12 @@ class ConditionalFlowMatching(nn.Module):
         device = conditioning.device
         estimator_dtype = self.estimator.proj_out.weight.dtype
         is_guided = guidance_rate > MIN_GUIDANCE_RATE
-        mel = (
-            sample_noise(MEL_CHANNELS, frame_lengths, generators, device) * temperature
-        )
+        mel = sample_noise(MEL_CHANNELS, frame_lengths, generators, device) * temperature
         mel[..., :prompt_frames] = 0
         valid_frames = padded_lengths(frame_lengths, device)
         mask = frame_mask(valid_frames, frames)
         valid_mask = mask.transpose(1, 2) if mask is not None else None
-        padded_prompt_mel = torch.zeros(
-            (batch, frames, MEL_CHANNELS), device=device, dtype=estimator_dtype
-        )
+        padded_prompt_mel = torch.zeros((batch, frames, MEL_CHANNELS), device=device, dtype=estimator_dtype)
         padded_prompt_mel[:, :prompt_frames] = prompt_mel.transpose(1, 2)
         projected_condition = self.estimator.project_condition(
             padded_prompt_mel,
@@ -90,11 +85,7 @@ class ConditionalFlowMatching(nn.Module):
             ),
             None,
         )
-        rotary_phases = (
-            graph.rotary_phases[:frames]
-            if graph is not None
-            else compute_rotary_phases(frames, device)
-        )
+        rotary_phases = graph.rotary_phases[:frames] if graph is not None else compute_rotary_phases(frames, device)
         modulations = self.default_modulations
         if modulations is None or modulations.blocks.shape[0] != flow_steps:
             modulations = self.estimator.step_modulations(flow_steps, device)
@@ -107,9 +98,7 @@ class ConditionalFlowMatching(nn.Module):
             else block_cache_config.front_block_count(flow_steps)
         )
         parts = (
-            self.cache_graphs.get((front_block_count, graph.hidden_states.shape[1]), {})
-            if graph is not None
-            else {}
+            self.cache_graphs.get((front_block_count, graph.hidden_states.shape[1]), {}) if graph is not None else {}
         )
         block_cache = (
             BlockCache(
@@ -117,9 +106,7 @@ class ConditionalFlowMatching(nn.Module):
                 front_block_count=front_block_count,
                 branch_count=rows,
                 front_replay=parts[capacity][0].replay if parts else None,
-                middle_replays=tuple(
-                    (size, pair[1].replay) for size, pair in parts.items()
-                ),
+                middle_replays=tuple((size, pair[1].replay) for size, pair in parts.items()),
             )
             if front_block_count > 0
             else None
@@ -127,9 +114,7 @@ class ConditionalFlowMatching(nn.Module):
         step_size = 1 / flow_steps
         # note (XXXXRT666): the noise is drawn as [batch, mel, frames] for seeded reproducibility, then integrated as [batch, frames, mel] so the DiT input needs no transpose
         mel = mel.transpose(1, 2).contiguous()
-        use_full_step_graph = (
-            block_cache is None and graph is not None and graph.is_full_step
-        )
+        use_full_step_graph = block_cache is None and graph is not None and graph.is_full_step
         if use_full_step_graph:
             assert graph is not None
             graph.prepare_step(projected_condition, valid_frames, valid_mask)
@@ -151,9 +136,7 @@ class ConditionalFlowMatching(nn.Module):
             if is_guided:
                 conditional_velocity, unconditional_velocity = velocity.chunk(2)
                 # note (XXXXRT666): lerp past 1 extrapolates: conditional + (conditional - unconditional) * guidance_rate
-                velocity = torch.lerp(
-                    unconditional_velocity, conditional_velocity, 1 + guidance_rate
-                )
+                velocity = torch.lerp(unconditional_velocity, conditional_velocity, 1 + guidance_rate)
             else:
                 pass
             mel.add_(velocity, alpha=step_size)

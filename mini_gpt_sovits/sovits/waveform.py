@@ -8,16 +8,16 @@ from dataclasses import dataclass
 import torch
 import torch.nn.functional as F
 from torch import nn
+lazy import triton
 
 from mini_gpt_sovits.utils.channels_last_conv import channels_last_conv1d
-
-lazy import triton
 lazy from mini_gpt_sovits.sovits.waveform_triton import (
+    conv_post_tanh_kernel,
     mask_and_activate_kernel,
     narrow_convolution_kernel,
     residual_activation_kernel,
-    conv_post_tanh_kernel,
 )
+
 
 ELEMENTS_PER_PROGRAM = 1024
 WAVEFORM_TILE_FRAMES = 128
@@ -32,11 +32,7 @@ def pack_narrow_weight(layer: nn.Conv1d) -> torch.Tensor | None:
     """Pre-transpose FP16 narrow residual weights once so narrow_convolution_kernel loads contiguous columns."""
     weight = layer.weight
     channels = weight.shape[0]
-    if (
-        not weight.is_cuda
-        or weight.dtype != torch.float16
-        or channels not in NARROW_CHANNELS
-    ):
+    if not weight.is_cuda or weight.dtype != torch.float16 or channels not in NARROW_CHANNELS:
         return None
     else:
         pass
@@ -45,9 +41,7 @@ def pack_narrow_weight(layer: nn.Conv1d) -> torch.Tensor | None:
     columns = triton.next_power_of_2(channels)
     if channels != columns:
         taps = weight.shape[2]
-        return F.pad(
-            transposed.reshape(taps * channels, channels), (0, columns - channels)
-        ).contiguous()
+        return F.pad(transposed.reshape(taps * channels, channels), (0, columns - channels)).contiguous()
     else:
         return transposed
 
@@ -97,9 +91,7 @@ def fused_conv_post_tanh(
 ) -> torch.Tensor:
     """Apply the final 7-tap waveform projection, tanh and valid-length mask in one pass."""
     batch, padded_frames, channels = hidden.shape
-    weight = (
-        packed_weight if packed_weight is not None else pack_conv_post_weight(conv_post)
-    )
+    weight = packed_weight if packed_weight is not None else pack_conv_post_weight(conv_post)
     if (
         weight is not None
         and hidden.is_cuda
@@ -137,10 +129,7 @@ def fused_conv_post_tanh(
             .squeeze(2)
             .tanh()[:, :, :valid_frames]
         )
-        mask = (
-            torch.arange(valid_frames, device=hidden.device)
-            < valid_lengths[:, None, None]
-        )
+        mask = torch.arange(valid_frames, device=hidden.device) < valid_lengths[:, None, None]
         return waveform * mask
 
 
@@ -172,9 +161,7 @@ def residual_convolution(
     use_valid_lengths = valid_lengths is not None
     mask_pitch = mask.stride(0) if mask is not None and mask.shape[0] > 1 else 0
     apply_output_scale = (
-        residual is not None
-        and next_convolution is None
-        and (output_scale != 1.0 or output_leaky_slope > 0.0)
+        residual is not None and next_convolution is None and (output_scale != 1.0 or output_leaky_slope > 0.0)
     )
     if inputs.dtype == torch.float16 and channels in NARROW_CHANNELS:
         activated = torch.empty_like(inputs) if next_convolution is not None else None
@@ -184,11 +171,7 @@ def residual_convolution(
         columns = triton.next_power_of_2(channels)
         if channels == columns:
             mode = 0
-            weight_tensor = (
-                packed_weight
-                if packed_weight is not None
-                else pack_narrow_weight(layer)
-            )
+            weight_tensor = packed_weight if packed_weight is not None else pack_narrow_weight(layer)
             assert weight_tensor is not None
             rows = (
                 WIDE_WAVEFORM_TILE_FRAMES
@@ -200,11 +183,7 @@ def residual_convolution(
             warps = 4
         elif channels == 48:
             mode = 1
-            weight_tensor = (
-                packed_weight
-                if packed_weight is not None
-                else pack_narrow_weight(layer)
-            )
+            weight_tensor = packed_weight if packed_weight is not None else pack_narrow_weight(layer)
             assert weight_tensor is not None
             rows = WAVEFORM_TILE_FRAMES
             tile = 64
@@ -212,11 +191,7 @@ def residual_convolution(
             warps = 4 if dilated else 8
         else:
             mode = 2
-            weight_tensor = (
-                packed_weight
-                if packed_weight is not None
-                else pack_narrow_weight(layer)
-            )
+            weight_tensor = packed_weight if packed_weight is not None else pack_narrow_weight(layer)
             assert weight_tensor is not None
             if taps >= 11 or dilated:
                 rows = WIDE_WAVEFORM_TILE_FRAMES
@@ -270,17 +245,11 @@ def residual_convolution(
             .transpose(1, 2)
         )
     else:
-        update = channels_last_conv1d(
-            inputs, layer, layer.weight, None, inputs.shape[1] - 2 * layer.padding[0]
-        )
+        update = channels_last_conv1d(inputs, layer, layer.weight, None, inputs.shape[1] - 2 * layer.padding[0])
     dilation = 1 if next_convolution is None else next_convolution.dilation[0]
     left = next_convolution.padding[0] if dilation > 1 else 0
     padded = triton.cdiv(frames + 2 * left, dilation) * dilation
-    activated = (
-        update.new_empty((batch, padded, channels))
-        if next_convolution is not None
-        else None
-    )
+    activated = update.new_empty((batch, padded, channels)) if next_convolution is not None else None
     grid = (triton.cdiv(padded * channels, ELEMENTS_PER_PROGRAM), batch)
     residual_activation_kernel[grid](
         update,
@@ -333,9 +302,7 @@ def fused_residual_block(
             slope,
             frames=frames,
             valid_lengths=valid_lengths,
-            packed_weight=(
-                None if packed_weights is None else packed_weights.get(id(first))
-            ),
+            packed_weight=(None if packed_weights is None else packed_weights.get(id(first))),
         )
         assert activated is not None
         following = dilated[index + 1] if index + 1 < len(dilated) else None
@@ -350,9 +317,7 @@ def fused_residual_block(
             accumulated if is_last else None,
             frames=frames,
             valid_lengths=valid_lengths,
-            packed_weight=(
-                None if packed_weights is None else packed_weights.get(id(second))
-            ),
+            packed_weight=(None if packed_weights is None else packed_weights.get(id(second))),
             output_scale=output_scale if is_last else 1.0,
             output_leaky_slope=output_leaky_slope if is_last else 0.0,
         )

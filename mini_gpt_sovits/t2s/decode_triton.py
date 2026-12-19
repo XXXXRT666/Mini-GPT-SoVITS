@@ -7,9 +7,8 @@ import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
-HAS_GDC = hasattr(tl.extra.cuda, "gdc_wait") and hasattr(
-    tl.extra.cuda, "gdc_launch_dependents"
-)
+
+HAS_GDC = hasattr(tl.extra.cuda, "gdc_wait") and hasattr(tl.extra.cuda, "gdc_launch_dependents")
 
 
 @triton.jit(do_not_specialize=["slots"])
@@ -41,9 +40,7 @@ def prefix_attention_kernel(
     channels = head * WIDTH + tl.arange(0, WIDTH)
     queries = first + tl.arange(0, TILE)
     valid = queries < length
-    source = (
-        projected + (start + queries[:, None]) * (3 * hidden) + channels[None, :]
-    )
+    source = projected + (start + queries[:, None]) * (3 * hidden) + channels[None, :]
     query = tl.load(source, mask=valid[:, None], other=0.0)
     key = tl.load(source + hidden, mask=valid[:, None], other=0.0)
     value = tl.load(source + 2 * hidden, mask=valid[:, None], other=0.0)
@@ -59,31 +56,22 @@ def prefix_attention_kernel(
     accumulator = tl.full((TILE, WIDTH), 0.0, tl.float32)
     for block in tl.range(0, end, TILE, num_stages=2):
         columns = block + tl.arange(0, TILE)
-        pointer = (
-            projected
-            + (start + columns[:, None]) * (3 * hidden)
-            + channels[None, :]
-        )
+        pointer = projected + (start + columns[:, None]) * (3 * hidden) + channels[None, :]
         k = tl.load(pointer + hidden, mask=columns[:, None] < length, other=0.0)
         v = tl.load(pointer + 2 * hidden, mask=columns[:, None] < length, other=0.0)
         scores = tl.dot(query, tl.trans(k)) * SCALE_LOG2
         allowed = (columns[None, :] < length) & (
-            (columns[None, :] < phone_count)
-            | (columns[None, :] <= queries[:, None])
+            (columns[None, :] < phone_count) | (columns[None, :] <= queries[:, None])
         )
         scores = tl.where(allowed, scores, -float("inf"))
         next_max = tl.maximum(maximum, tl.max(scores, 1))
         rescale = tl.exp2(maximum - next_max)
         weights = tl.exp2(scores - next_max[:, None])
-        accumulator = tl.dot(
-            weights.to(tl.float16), v, accumulator * rescale[:, None]
-        )
+        accumulator = tl.dot(weights.to(tl.float16), v, accumulator * rescale[:, None])
         total = total * rescale + tl.sum(weights, 1)
         maximum = next_max
     destination = (start + queries[:, None]) * hidden + channels[None, :]
-    tl.store(
-        output + destination, accumulator / total[:, None], mask=valid[:, None]
-    )
+    tl.store(output + destination, accumulator / total[:, None], mask=valid[:, None])
 
 
 @triton.jit
@@ -101,9 +89,7 @@ def projection_kernel(
     columns = tl.program_id(0) * 2 + tl.arange(0, 2)
     inner = tl.arange(0, IN)
     x = tl.load(inputs + rows[:, None] * IN + inner[None, :])
-    w = tl.load(
-        weight + columns[:, None] * IN + inner[None, :], eviction_policy=EVICT
-    )
+    w = tl.load(weight + columns[:, None] * IN + inner[None, :], eviction_policy=EVICT)
     values = tl.sum(x[:, None, :].to(tl.float32) * w[None, :, :].to(tl.float32), 2)
     values += tl.load(bias + columns)[None, :]
     tl.store(output + rows[:, None] * OUT + columns[None, :], values)
@@ -161,9 +147,7 @@ def normalized_projection_kernel(
         projected = tl.maximum(projected, 0.0)
     else:
         pass
-    tl.store(
-        output + rows[:, None] * OUTPUTS + columns[None, :], projected, mask=active
-    )
+    tl.store(output + rows[:, None] * OUTPUTS + columns[None, :], projected, mask=active)
 
 
 @triton.jit
@@ -274,9 +258,7 @@ def decode_attention_kernel(
         rescale = tl.exp2(maximum - next_max)
         weights = tl.exp2(scores - next_max[None, :])
         values_by_head = tl.reshape(v, (BLOCK, GROUP, WIDTH))
-        accumulator = accumulator * rescale[:, None] + tl.sum(
-            weights[:, :, None] * values_by_head, 0
-        )
+        accumulator = accumulator * rescale[:, None] + tl.sum(weights[:, :, None] * values_by_head, 0)
         total = total * rescale + tl.sum(weights, 0)
         maximum = next_max
     tl.store(result, tl.reshape(accumulator / total[:, None], (WIDTH * GROUP,)))
@@ -443,9 +425,7 @@ def write_burst_slots_kernel(
     pool_row = tl.load(req_pool_indices + row, mask=valid, other=0).to(tl.int64)
     base_length = tl.load(seq_lens + row, mask=valid, other=0).to(tl.int64)
     for step in range(0, burst_steps):
-        slot = tl.load(
-            burst_slots + row * burst_steps + step, mask=valid, other=0
-        ).to(tl.int32)
+        slot = tl.load(burst_slots + row * burst_steps + step, mask=valid, other=0).to(tl.int32)
         tl.store(
             req_to_token + pool_row * req_to_token_stride + base_length + step,
             slot,
@@ -485,25 +465,15 @@ def prepare_burst_decode_kernel(
     in_capacity = row < capacity
     in_batch = row < count
     pool_row = tl.load(req_pool_indices + row, mask=in_batch, other=0).to(tl.int64)
-    finished = (
-        tl.load(row_finished + pool_row, mask=in_batch, other=1).to(tl.int32) != 0
-    )
+    finished = tl.load(row_finished + pool_row, mask=in_batch, other=1).to(tl.int32) != 0
     generated = tl.load(generated_counts + pool_row, mask=in_batch, other=0)
     limit = tl.load(max_new_tokens + pool_row, mask=in_batch, other=0)
     token_id = tl.load(input_ids + row, mask=in_batch, other=0).to(tl.int64)
     # note (XXXXRT666): An asynchronous prefill can emit EOS before the host retires its row.
-    active = (
-        in_batch & (~finished) & (generated < limit) & (token_id != eos_token_id)
-    )
+    active = in_batch & (~finished) & (generated < limit) & (token_id != eos_token_id)
     # note (XXXXRT666): seq_lens was already incremented by burst_steps before launch, so step 0 attends over seq_lens - burst_steps + 1 positions.
-    step_length = (
-        tl.load(seq_lens + row, mask=in_batch, other=burst_steps).to(tl.int64)
-        - burst_steps
-        + 1
-    )
-    slot0 = tl.load(burst_slots + row * burst_steps, mask=in_batch, other=0).to(
-        tl.int64
-    )
+    step_length = tl.load(seq_lens + row, mask=in_batch, other=burst_steps).to(tl.int64) - burst_steps + 1
+    slot0 = tl.load(burst_slots + row * burst_steps, mask=in_batch, other=0).to(tl.int64)
     tl.store(
         decode_inputs + row,
         tl.where(active, pool_row, scratch_pool_row),
@@ -556,9 +526,7 @@ def advance_burst_decode_kernel(
 ) -> None:
     row = tl.arange(0, BLOCK)
     in_batch = row < count
-    pool_row = tl.load(
-        decode_inputs + row, mask=in_batch, other=scratch_pool_row
-    ).to(tl.int64)
+    pool_row = tl.load(decode_inputs + row, mask=in_batch, other=scratch_pool_row).to(tl.int64)
     active = in_batch & (pool_row != scratch_pool_row)
     token_id = tl.load(next_token_ids + row, mask=in_batch, other=0).to(tl.int64)
     tl.store(
@@ -580,9 +548,7 @@ def advance_burst_decode_kernel(
             ).to(tl.int64)
             + 1
         )
-        next_slot = tl.load(
-            burst_slots + row * burst_steps + (step + 1), mask=active, other=0
-        ).to(tl.int64)
+        next_slot = tl.load(burst_slots + row * burst_steps + (step + 1), mask=active, other=0).to(tl.int64)
         still_active = active & (~finished_now)
         tl.store(
             decode_inputs + row,

@@ -5,7 +5,7 @@ import wave
 
 import numpy as np
 
-from mini_gpt_sovits.server import error_response, wav_header, warmup_body
+from mini_gpt_sovits.server import error_response, warmup_body, wav_header
 
 
 def test_wav_header_reads_back() -> None:

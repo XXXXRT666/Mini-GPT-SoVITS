@@ -50,12 +50,8 @@ def draw_top_k_kernel(
     greedy = tl.argmax(scores, axis=0)
     # note (XXXXRT666): comparing against the pivot before temperature keeps all ties, including ties outside the first 16 ids.
     best = tl.topk(scores, LIMIT)
-    pivot = tl.max(
-        tl.where(tl.arange(0, LIMIT) == top_k - 1, best, -float("inf")), axis=0
-    )
-    filtered = tl.where(
-        scores >= pivot, tl.div_rn(scores, temperature), -float("inf")
-    )
+    pivot = tl.max(tl.where(tl.arange(0, LIMIT) == top_k - 1, best, -float("inf")), axis=0)
+    filtered = tl.where(scores >= pivot, tl.div_rn(scores, temperature), -float("inf"))
     probabilities = tl.softmax(filtered)
     is_seeded = tl.load(seeded + slot)
     if USE_RACES:
@@ -84,9 +80,7 @@ def draw_top_k_kernel(
             seed = tl.load(seeds + slot).to(tl.uint64)
         else:
             # note (XXXXRT666): unseeded rows draw an independent Gumbel(0, 1) sample in-kernel without launching a separate RNG kernel.
-            seed = (
-                tl.load(rng_counter).to(tl.uint64) + row.to(tl.uint64) * 2654435761
-            )
+            seed = tl.load(rng_counter).to(tl.uint64) + row.to(tl.uint64) * 2654435761
         value_inline: tl.uint32 = 0
         value_inline = murmur3_mix(value_inline, (seed & 0xFFFFFFFF).to(tl.uint32))
         value_inline = murmur3_mix(value_inline, (seed >> 32).to(tl.uint32))
@@ -98,8 +92,7 @@ def draw_top_k_kernel(
             -2.3283064365386963e-10,
         )
         draw = tl.argmax(
-            tl.log(probabilities).to(tl.float64)
-            - libdevice.log(-log_uniform_inline),
+            tl.log(probabilities).to(tl.float64) - libdevice.log(-log_uniform_inline),
             axis=0,
         )
     token = tl.where(greedy == EOS, EOS, draw)

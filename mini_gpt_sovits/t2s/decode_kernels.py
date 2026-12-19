@@ -7,25 +7,25 @@ import math
 
 import torch
 from torch import nn
+lazy import triton
 
 from mini_gpt_sovits.hf_config import GPTSoVITSConfig
 from mini_gpt_sovits.platform import current_platform
-
-lazy import triton
 lazy from mini_gpt_sovits.t2s.decode_triton import (
     HAS_GDC,
-    prefix_attention_kernel,
-    projection_kernel,
-    normalized_projection_kernel,
-    embed_decode_kernel,
-    decode_attention_kernel,
-    splitk_gemm_kernel,
-    reduce_residual_norm_kernel,
-    batched_gemm_kernel,
-    write_burst_slots_kernel,
-    prepare_burst_decode_kernel,
     advance_burst_decode_kernel,
+    batched_gemm_kernel,
+    decode_attention_kernel,
+    embed_decode_kernel,
+    normalized_projection_kernel,
+    prefix_attention_kernel,
+    prepare_burst_decode_kernel,
+    projection_kernel,
+    reduce_residual_norm_kernel,
+    splitk_gemm_kernel,
+    write_burst_slots_kernel,
 )
+
 
 HEADS = 16
 HEAD_DIM = 32
@@ -92,11 +92,7 @@ def write_prefix_attention(
 
 def supports_pdl(device: torch.device) -> bool:
     """True on Hopper SM90+ NVIDIA GPUs where Triton supports programmatic dependent launch."""
-    return (
-        device.type == "cuda"
-        and current_platform.has_triton()
-        and torch.cuda.get_device_capability(device)[0] >= 9
-    )
+    return device.type == "cuda" and current_platform.has_triton() and torch.cuda.get_device_capability(device)[0] >= 9
 
 
 def embed_decode_fused(
@@ -587,9 +583,7 @@ def warm_burst_decode_kernels(
         pass
     device = decode_inputs.device
     dummy_indices = torch.zeros((1,), dtype=torch.int64, device=device)
-    dummy_burst_slots = torch.zeros(
-        (1, DECODE_BURST_STEPS), dtype=torch.int64, device=device
-    )
+    dummy_burst_slots = torch.zeros((1, DECODE_BURST_STEPS), dtype=torch.int64, device=device)
     block = BURST_BLOCK_MIN
     limit = burst_block_size(max_batch_size)
     while block <= limit:

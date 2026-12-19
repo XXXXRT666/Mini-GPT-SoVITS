@@ -18,6 +18,7 @@ from mini_gpt_sovits.config import (
     DEFAULT_FLOW_STEPS,
 )
 from mini_gpt_sovits.frontend.symbols import SYMBOLS
+from mini_gpt_sovits.platform import current_platform
 from mini_gpt_sovits.sovits.config import (
     SEMANTIC_FRAME_STRIDE,
     V5_FEATURE_FRAME_STRIDE,
@@ -55,8 +56,8 @@ from mini_gpt_sovits.sovits_v5.chunking import (
 from mini_gpt_sovits.sovits_v5.dit import TEXT_CHANNELS, DiTBlockGraph
 from mini_gpt_sovits.sovits_v5.mel import denormalize_mel
 from mini_gpt_sovits.sovits_v5.vocoder import VocoderConfig
-from mini_gpt_sovits.platform import current_platform
 from mini_gpt_sovits.utils.lru_cache import TensorLruCache
+
 
 # note (XXXXRT666): on H200 four guided sentences fitting 896 or 768 frames saved 29 or 68 ms over 32 steps padded to 1000.
 GRAPH_FRAME_CAPACITIES = (768, 896, TOTAL_CHUNK_FRAMES)
@@ -138,19 +139,13 @@ class SoVITSV5Synthesizer(SemanticCodec):
             kernel_size=config.kernel_size,
             vocabulary_size=len(SYMBOLS),
         )
-        self.ref_enc = MelStyleEncoder(
-            in_channels=STYLE_FREQUENCY_BINS, style_vector_channels=config.gin_channels
-        )
-        self.bridge = nn.Sequential(
-            nn.Conv1d(config.inter_channels, TEXT_CHANNELS, 1), nn.LeakyReLU()
-        )
-        self.wns1 = WaveNetEncoder(
-            channels=TEXT_CHANNELS, timbre_channels=config.gin_channels
-        )
+        self.ref_enc = MelStyleEncoder(in_channels=STYLE_FREQUENCY_BINS, style_vector_channels=config.gin_channels)
+        self.bridge = nn.Sequential(nn.Conv1d(config.inter_channels, TEXT_CHANNELS, 1), nn.LeakyReLU())
+        self.wns1 = WaveNetEncoder(channels=TEXT_CHANNELS, timbre_channels=config.gin_channels)
         self.cfm = ConditionalFlowMatching()
-        self.reference_cache = TensorLruCache[
-            tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
-        ](max_bytes=REFERENCE_CACHE_BYTES)
+        self.reference_cache = TensorLruCache[tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]](
+            max_bytes=REFERENCE_CACHE_BYTES
+        )
         self.vocoder = Generator(
             initial_channels=vocoder_config.mel_channels,
             resblock_kernel_sizes=vocoder_config.resblock_kernel_sizes,
@@ -175,27 +170,17 @@ class SoVITSV5Synthesizer(SemanticCodec):
         block_cache_downsample: int = 4,
     ) -> SoVITSV5Synthesizer:
         """Load the V5 weights and select the flow and waveform precision."""
-        vocoder_values = json.loads(
-            (directory / "vocoder" / "config.json").read_text(encoding="utf-8")
-        )
+        vocoder_values = json.loads((directory / "vocoder" / "config.json").read_text(encoding="utf-8"))
         if not isinstance(vocoder_values, dict):
-            raise ValueError(
-                f"{directory / 'vocoder' / 'config.json'} is not a JSON object"
-            )
+            raise ValueError(f"{directory / 'vocoder' / 'config.json'} is not a JSON object")
         else:
             pass
         # note (XXXXRT666): built on the device, not on meta, so the flow model's computed buffers are real
         with torch.device(device):
             model = cls(config, VocoderConfig(**vocoder_values))
-        weights = load_file(
-            directory / "sovits" / "model.safetensors", device=str(device)
-        )
-        vocoder_weights = load_file(
-            directory / "vocoder" / "model.safetensors", device=str(device)
-        )
-        weights.update(
-            {f"vocoder.{name}": tensor for name, tensor in vocoder_weights.items()}
-        )
+        weights = load_file(directory / "sovits" / "model.safetensors", device=str(device))
+        vocoder_weights = load_file(directory / "vocoder" / "model.safetensors", device=str(device))
+        weights.update({f"vocoder.{name}": tensor for name, tensor in vocoder_weights.items()})
         model.load_state_dict(weights)
         model.cfm.to(dtype=dtype)
         use_graphs = supports_v5_block_graphs(device, dtype)
@@ -214,9 +199,7 @@ class SoVITSV5Synthesizer(SemanticCodec):
             model.vocoder.use_channels_last()
             model.vocoder.capture_waveforms(WAVEFORM_FRAME_CAPACITIES)
             model.capture_content_graphs(max_batch_size)
-            model.capture_block_graphs(
-                max_batch_size, cache_front_blocks, block_cache_downsample
-            )
+            model.capture_block_graphs(max_batch_size, cache_front_blocks, block_cache_downsample)
         else:
             pass
         return model
@@ -227,11 +210,7 @@ class SoVITSV5Synthesizer(SemanticCodec):
         stream = torch.cuda.Stream(device=device)
         stream.wait_stream(torch.cuda.current_stream(device))
         pool = torch.cuda.graph_pool_handle()
-        row_counts = [
-            row_count
-            for row_count in CONTENT_GRAPH_ROW_COUNTS
-            if row_count <= max_batch_size
-        ]
+        row_counts = [row_count for row_count in CONTENT_GRAPH_ROW_COUNTS if row_count <= max_batch_size]
         if max_batch_size not in row_counts:
             row_counts.append(max_batch_size)
         else:
@@ -257,32 +236,19 @@ class SoVITSV5Synthesizer(SemanticCodec):
         block_cache_downsample: int = 4,
     ) -> None:
         """Capture DiT blocks for the supported sentence batches, including classifier-free guidance."""
-        row_counts = [
-            1 << exponent
-            for exponent in range((2 * max_batch_size - 1).bit_length() + 1)
-        ]
+        row_counts = [1 << exponent for exponent in range((2 * max_batch_size - 1).bit_length() + 1)]
         # note (XXXXRT666): three, five and six guided sentences can use these graphs. After a cache decision the 10- and 12-row graphs also avoid padding partial misses to 16.
         if self.version == "v5dev":
-            row_counts.extend(
-                rows for rows in (6, 10, 12) if rows <= 2 * max_batch_size
-            )
+            row_counts.extend(rows for rows in (6, 10, 12) if rows <= 2 * max_batch_size)
         elif self.version == "v5turbo":
             # note (XXXXRT666): turbo runs every block, so avoid rounding a ready group of five to eight rows.
-            row_counts.extend(
-                rows for rows in (3, 5, 6, 7, 9, 10, 11, 12) if rows <= max_batch_size
-            )
+            row_counts.extend(rows for rows in (3, 5, 6, 7, 9, 10, 11, 12) if rows <= max_batch_size)
         else:
             pass
         weight = self.cfm.estimator.proj_out.weight
         # note (XXXXRT666): time modulation depends only on the frozen weights and the Euler schedule. Keep one table across chunks, independent of the voice.
-        default_steps = (
-            CUDA_V5DEV_FLOW_STEPS
-            if self.version == "v5dev"
-            else DEFAULT_FLOW_STEPS[self.version]
-        )
-        self.cfm.default_modulations = self.cfm.estimator.step_modulations(
-            default_steps, weight.device
-        )
+        default_steps = CUDA_V5DEV_FLOW_STEPS if self.version == "v5dev" else DEFAULT_FLOW_STEPS[self.version]
+        self.cfm.default_modulations = self.cfm.estimator.step_modulations(default_steps, weight.device)
         # note (XXXXRT666): serial replays share one input and output buffer. A cache decision needs the front output to survive a second graph, so it has its own buffer outside the graph pool.
         max_tokens = max(row_counts) * max(GRAPH_FRAME_CAPACITIES)
         workspace = weight.new_zeros(max_tokens, weight.shape[1])
@@ -310,9 +276,7 @@ class SoVITSV5Synthesizer(SemanticCodec):
                 )
                 if front_workspace is not None:
                     front = front_workspace[: rows * frames].view(rows, frames, -1)
-                    parts = self.cfm.cache_graphs.setdefault(
-                        (cache_front_blocks, frames), {}
-                    )
+                    parts = self.cfm.cache_graphs.setdefault((cache_front_blocks, frames), {})
                     parts[rows] = (
                         capture(front, block_range=slice(cache_front_blocks)),
                         capture(states, block_range=slice(cache_front_blocks, None)),
@@ -325,8 +289,7 @@ class SoVITSV5Synthesizer(SemanticCodec):
                 dtype=weight.dtype,
                 device=weight.device,
                 max_rows=2 * max_batch_size,
-                max_samples=(TOTAL_CHUNK_FRAMES + block_cache_downsample - 1)
-                // block_cache_downsample,
+                max_samples=(TOTAL_CHUNK_FRAMES + block_cache_downsample - 1) // block_cache_downsample,
             )
         else:
             pass
@@ -343,11 +306,7 @@ class SoVITSV5Synthesizer(SemanticCodec):
         row_count = batch.phone_ids.shape[0]
         semantic_count = batch.semantic_ids.shape[-1]
         phone_count = batch.phone_ids.shape[-1]
-        if (
-            speed == 1
-            and min(batch.content_lengths) > 0
-            and min(batch.phone_lengths) > 0
-        ):
+        if speed == 1 and min(batch.content_lengths) > 0 and min(batch.phone_lengths) > 0:
             for graph in self.content_graphs:
                 if (
                     row_count <= graph.phone_ids.shape[0]
@@ -369,18 +328,14 @@ class SoVITSV5Synthesizer(SemanticCodec):
                 phone_lengths=batch.phone_lengths,
             )
         )
-        hidden_states = torch.repeat_interleave(
-            hidden_states, V5_FEATURE_FRAME_STRIDE, dim=-1
-        )
+        hidden_states = torch.repeat_interleave(hidden_states, V5_FEATURE_FRAME_STRIDE, dim=-1)
         return self.wns1(
             hidden_states,
             conditioning,
             frame_mask(mel_lengths, hidden_states.shape[-1]),
         )
 
-    def condition(
-        self, reference: VoiceReference
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    def condition(self, reference: VoiceReference) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Align and crop each voice before combining references of different lengths."""
         cached = self.reference_cache.get(reference.key)
         if cached is not None:
@@ -394,9 +349,7 @@ class SoVITSV5Synthesizer(SemanticCodec):
         # note (XXXXRT666): projecting the same voice at different batch widths changes cuDNN rounding, which the Euler updates amplify.
         conditioning = self.wns1.enc.cond_layer(timbre)
         features = self.content_features(
-            batch_content(
-                [reference.prompt_semantic_ids], [reference.prompt_phone_ids]
-            ),
+            batch_content([reference.prompt_semantic_ids], [reference.prompt_phone_ids]),
             timbre,
             conditioning,
             1.0,
@@ -435,28 +388,19 @@ class SoVITSV5Synthesizer(SemanticCodec):
             reverse=True,
         )
         if shared_voice(references):
-            timbre_embedding, conditioning, reference_features, reference_mel = (
-                self.condition(references[0])
-            )
+            timbre_embedding, conditioning, reference_features, reference_mel = self.condition(references[0])
         else:
-            timbres, projections, features, mels = zip(
-                *(self.condition(references[i]) for i in order)
-            )
+            timbres, projections, features, mels = zip(*(self.condition(references[i]) for i in order))
             timbre_embedding = torch.cat(timbres)
             conditioning = torch.cat(projections)
             reference_features = torch.cat(features)
             reference_mel = torch.cat(mels)
-        batch = batch_content(
-            [semantic_ids[i] for i in order], [phone_ids[i] for i in order]
-        )
+        batch = batch_content([semantic_ids[i] for i in order], [phone_ids[i] for i in order])
         target_lengths = [
-            frames * V5_FEATURE_FRAME_STRIDE
-            for frames in speed_adjusted_lengths(batch.content_lengths, speed)
+            frames * V5_FEATURE_FRAME_STRIDE for frames in speed_adjusted_lengths(batch.content_lengths, speed)
         ]
         mel_lengths = padded_lengths(target_lengths, batch.semantic_ids.device)
-        target_features = self.content_features(
-            batch, timbre_embedding, conditioning, speed, mel_lengths
-        )
+        target_features = self.content_features(batch, timbre_embedding, conditioning, speed, mel_lengths)
         mel = synthesize_mel(
             self.cfm,
             reference_features,
@@ -495,15 +439,9 @@ class ContentFeatureGraph:
                 (1, row_count, content_frame_capacity // SEMANTIC_FRAME_STRIDE),
                 dtype=torch.long,
             )
-            self.phone_ids = weight.new_zeros(
-                (row_count, phone_capacity), dtype=torch.long
-            )
-            self.timbre_embedding = weight.new_zeros(
-                row_count, model.config.gin_channels, 1
-            )
-            self.conditioning = weight.new_zeros(
-                row_count, model.wns1.enc.cond_layer.out_channels, 1
-            )
+            self.phone_ids = weight.new_zeros((row_count, phone_capacity), dtype=torch.long)
+            self.timbre_embedding = weight.new_zeros(row_count, model.config.gin_channels, 1)
+            self.conditioning = weight.new_zeros(row_count, model.wns1.enc.cond_layer.out_channels, 1)
             # note (XXXXRT666): unused rows need one valid key to keep softmax finite.
             self.lengths = weight.new_ones((2, row_count), dtype=torch.int32)
 
@@ -520,9 +458,7 @@ class ContentFeatureGraph:
                         phone_mask,
                     )
                 )
-                hidden_states = torch.repeat_interleave(
-                    hidden_states, V5_FEATURE_FRAME_STRIDE, dim=-1
-                )
+                hidden_states = torch.repeat_interleave(hidden_states, V5_FEATURE_FRAME_STRIDE, dim=-1)
                 mel_mask = frame_mask(
                     content_lengths * V5_FEATURE_FRAME_STRIDE,
                     mel_frame_capacity,
@@ -531,9 +467,7 @@ class ContentFeatureGraph:
 
             encode()
             self.graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(
-                self.graph, stream=stream, pool=pool, capture_error_mode="thread_local"
-            ):
+            with torch.cuda.graph(self.graph, stream=stream, pool=pool, capture_error_mode="thread_local"):
                 self.features = encode()
 
     def replay(
@@ -545,9 +479,7 @@ class ContentFeatureGraph:
         row_count = batch.phone_ids.shape[0]
         semantic_count = batch.semantic_ids.shape[-1]
         phone_count = batch.phone_ids.shape[-1]
-        mel_frame_count = (
-            semantic_count * SEMANTIC_FRAME_STRIDE * V5_FEATURE_FRAME_STRIDE
-        )
+        mel_frame_count = semantic_count * SEMANTIC_FRAME_STRIDE * V5_FEATURE_FRAME_STRIDE
         self.semantic_ids[:, :row_count, :semantic_count].copy_(batch.semantic_ids)
         self.phone_ids[:row_count, :phone_count].copy_(batch.phone_ids)
         self.timbre_embedding[:row_count].copy_(timbre_embedding)

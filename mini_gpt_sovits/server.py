@@ -23,6 +23,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from mini_gpt_sovits.pipeline import Pipeline, PipelineOptions
 from mini_gpt_sovits.preprocess import RequestError
 
+
 logger = logging.getLogger(__name__)
 
 # note (XXXXRT666): finished streams keep their outcome this long for GET /v1/audio/speech/{id}
@@ -80,9 +81,14 @@ class AsyncSink:
 def wav_header(sample_rate: int, data_bytes: int) -> bytes:
     """A 44-byte PCM16 mono header; 0xFFFFFFFF sizes mark a stream of unknown length."""
     riff = 0xFFFFFFFF if data_bytes == 0xFFFFFFFF else 36 + data_bytes
-    return b"RIFF" + struct.pack("<I", riff) + b"WAVEfmt " + struct.pack(
-        "<IHHIIHH", 16, 1, 1, sample_rate, sample_rate * 2, 2, 16
-    ) + b"data" + struct.pack("<I", data_bytes)
+    return (
+        b"RIFF"
+        + struct.pack("<I", riff)
+        + b"WAVEfmt "
+        + struct.pack("<IHHIIHH", 16, 1, 1, sample_rate, sample_rate * 2, 2, 16)
+        + b"data"
+        + struct.pack("<I", data_bytes)
+    )
 
 
 def error_response(error: BaseException) -> JSONResponse:
@@ -113,9 +119,7 @@ def create_app(pipeline: Pipeline) -> FastAPI:
     def remember(speech_id: str, outcome: dict[str, object]) -> None:
         now = time.monotonic()
         outcomes[speech_id] = (now, outcome)
-        while outcomes and (
-            len(outcomes) > MAX_OUTCOMES or next(iter(outcomes.values()))[0] < now - OUTCOME_SECONDS
-        ):
+        while outcomes and (len(outcomes) > MAX_OUTCOMES or next(iter(outcomes.values()))[0] < now - OUTCOME_SECONDS):
             outcomes.popitem(last=False)
 
     async def run_warmup() -> None:
@@ -247,7 +251,10 @@ def create_app(pipeline: Pipeline) -> FastAPI:
         async def sse_body() -> AsyncIterator[bytes]:
             async for kind, value in events():
                 if kind == "audio":
-                    payload = {"type": "speech.audio.delta", "audio": base64.b64encode(value.astype("<i2", copy=False).tobytes()).decode()}
+                    payload = {
+                        "type": "speech.audio.delta",
+                        "audio": base64.b64encode(value.astype("<i2", copy=False).tobytes()).decode(),
+                    }
                 elif kind == "done":
                     payload = {"type": "speech.audio.done", **value}
                 else:
@@ -258,7 +265,7 @@ def create_app(pipeline: Pipeline) -> FastAPI:
             try:
                 async for chunk in body_iterator:
                     yield chunk
-            except (asyncio.CancelledError, GeneratorExit):
+            except asyncio.CancelledError, GeneratorExit:
                 sink.cancelled = True
                 pipeline.abort(sink)
                 raise
@@ -283,7 +290,11 @@ def create_app(pipeline: Pipeline) -> FastAPI:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="mini-gpt-sovits", description=__doc__)
-    parser.add_argument("--model", required=True, help="a Hub repository such as XXXXRT/GPT-SoVITS-v2ProPlus, or a local checkpoint directory")
+    parser.add_argument(
+        "--model",
+        required=True,
+        help="a Hub repository such as XXXXRT/GPT-SoVITS-v2ProPlus, or a local checkpoint directory",
+    )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--log-level", default="info")

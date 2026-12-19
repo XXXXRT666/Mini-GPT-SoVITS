@@ -17,6 +17,7 @@ from torch import nn
 
 from mini_gpt_sovits.utils.audio_features import cached_fbank
 
+
 SPEAKER_SAMPLE_RATE = 16000
 # note (XXXXRT666): The 10 ms filter bank hop gives at most 1,000 frames for a ten-second reference. Capture the largest graph first to share its workspace.
 SPEAKER_GRAPH_FRAMES = (1000, 512)
@@ -60,9 +61,7 @@ def fold_batch_norm(convolution: nn.Conv2d, norm: nn.BatchNorm2d) -> nn.Identity
         bias = bias + convolution.bias * scale
     else:
         pass
-    convolution.weight = nn.Parameter(
-        convolution.weight * scale.view(-1, 1, 1, 1), requires_grad=False
-    )
+    convolution.weight = nn.Parameter(convolution.weight * scale.view(-1, 1, 1, 1), requires_grad=False)
     convolution.bias = nn.Parameter(bias, requires_grad=False)
     return nn.Identity()
 
@@ -99,9 +98,7 @@ class ERes2NetV2Block(nn.Module):
         uses_fusion: bool,
     ) -> None:
         super().__init__()
-        self.branch_channels = int(
-            math.floor(stage_channels * (config.base_width / BASE_WIDTH_REFERENCE))
-        )
+        self.branch_channels = int(math.floor(stage_channels * (config.base_width / BASE_WIDTH_REFERENCE)))
         out_channels = stage_channels * config.expansion
         self.conv1 = nn.Conv2d(
             in_channels,
@@ -121,33 +118,21 @@ class ERes2NetV2Block(nn.Module):
             )
             for _ in range(config.scale)
         )
-        self.bns = nn.ModuleList(
-            nn.BatchNorm2d(self.branch_channels) for _ in range(config.scale)
-        )
+        self.bns = nn.ModuleList(nn.BatchNorm2d(self.branch_channels) for _ in range(config.scale))
         fusion_count = config.scale - 1 if uses_fusion else 0
-        self.fuse_models = nn.ModuleList(
-            AttentionalFeatureFusion(self.branch_channels) for _ in range(fusion_count)
-        )
-        self.conv3 = nn.Conv2d(
-            self.branch_channels * config.scale, out_channels, kernel_size=1, bias=False
-        )
+        self.fuse_models = nn.ModuleList(AttentionalFeatureFusion(self.branch_channels) for _ in range(fusion_count))
+        self.conv3 = nn.Conv2d(self.branch_channels * config.scale, out_channels, kernel_size=1, bias=False)
         self.bn3 = nn.BatchNorm2d(out_channels)
         if stride != 1 or in_channels != out_channels:
             self.shortcut = nn.Sequential(
-                nn.Conv2d(
-                    in_channels, out_channels, kernel_size=1, stride=stride, bias=False
-                ),
+                nn.Conv2d(in_channels, out_channels, kernel_size=1, stride=stride, bias=False),
                 nn.BatchNorm2d(out_channels),
             )
         else:
             self.shortcut = nn.Sequential()
 
-    def forward(
-        self, x: torch.Tensor, valid_frames: torch.Tensor | None = None
-    ) -> torch.Tensor:
-        splits = torch.split(
-            clipped_relu(self.bn1(self.conv1(x))), self.branch_channels, 1
-        )
+    def forward(self, x: torch.Tensor, valid_frames: torch.Tensor | None = None) -> torch.Tensor:
+        splits = torch.split(clipped_relu(self.bn1(self.conv1(x))), self.branch_channels, 1)
         branches = []
         for i, (conv, norm) in enumerate(zip(self.convs, self.bns)):
             if i == 0:
@@ -207,12 +192,8 @@ class ERes2NetV2(nn.Module):
         self.fuse34 = AttentionalFeatureFusion(channels * 8 * config.expansion)
 
     @classmethod
-    def from_directory(
-        cls, directory: Path, *, device: torch.device, dtype: torch.dtype
-    ) -> ERes2NetV2:
-        config = ERes2NetV2Config(
-            **json.loads((directory / "config.json").read_text(encoding="utf-8"))
-        )
+    def from_directory(cls, directory: Path, *, device: torch.device, dtype: torch.dtype) -> ERes2NetV2:
+        config = ERes2NetV2Config(**json.loads((directory / "config.json").read_text(encoding="utf-8")))
         model = cls(config)
         model.load_state_dict(load_file(directory / "model.safetensors"))
         model.fold_batch_norms()
@@ -231,12 +212,8 @@ class ERes2NetV2(nn.Module):
             elif isinstance(module, nn.Sequential):
                 # note (XXXXRT666): the shortcut and the fusion gate are Sequential conv, norm pairs
                 for index in range(len(module) - 1):
-                    if isinstance(module[index], nn.Conv2d) and isinstance(
-                        module[index + 1], nn.BatchNorm2d
-                    ):
-                        module[index + 1] = fold_batch_norm(
-                            module[index], module[index + 1]
-                        )
+                    if isinstance(module[index], nn.Conv2d) and isinstance(module[index + 1], nn.BatchNorm2d):
+                        module[index + 1] = fold_batch_norm(module[index], module[index + 1])
                     else:
                         pass
             else:
@@ -246,9 +223,7 @@ class ERes2NetV2(nn.Module):
         """[batch, frames, mel_bins] log-mel features -> [batch, embedding_size] embeddings."""
         return self.frame_features(filter_bank_features).mean(-1)
 
-    def frame_features(
-        self, features: torch.Tensor, valid_frames: torch.Tensor | None = None
-    ) -> torch.Tensor:
+    def frame_features(self, features: torch.Tensor, valid_frames: torch.Tensor | None = None) -> torch.Tensor:
         def stage(layer: nn.Sequential, x: torch.Tensor, stride: int) -> torch.Tensor:
             if valid_frames is None:
                 return layer(x)
@@ -273,15 +248,11 @@ class ERes2NetV2(nn.Module):
         self.graphs.clear()
         with torch.cuda.stream(stream):
             for frames in SPEAKER_GRAPH_FRAMES:
-                features = self.conv1.weight.new_zeros(
-                    (1, frames, self.config.mel_bins)
-                )
+                features = self.conv1.weight.new_zeros((1, frames, self.config.mel_bins))
                 valid = features.new_ones(frames)
                 self.frame_features(features, valid)
                 graph = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(
-                    graph, stream=stream, pool=pool, capture_error_mode="thread_local"
-                ):
+                with torch.cuda.graph(graph, stream=stream, pool=pool, capture_error_mode="thread_local"):
                     hidden_states = self.frame_features(features, valid)
                 self.graphs.insert(
                     0,
@@ -314,6 +285,4 @@ class ERes2NetV2(nn.Module):
                 # note (XXXXRT666): Pool only valid frames into independent storage before the next replay reuses this workspace.
                 length = (frames + SPEAKER_FRAME_STRIDE - 1) // SPEAKER_FRAME_STRIDE
                 return captured.hidden_states[..., :length].mean(-1).float()
-        return self(
-            filter_bank_features.unsqueeze(0).to(self.conv1.weight.dtype)
-        ).float()
+        return self(filter_bank_features.unsqueeze(0).to(self.conv1.weight.dtype)).float()

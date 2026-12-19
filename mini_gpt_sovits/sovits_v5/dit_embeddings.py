@@ -11,6 +11,7 @@ from torch import nn
 
 from mini_gpt_sovits.sovits.decoder import mask_padding
 
+
 TIMESTEP_FREQUENCY_CHANNELS = 256
 # note (XXXXRT666): timesteps in [0, 1] are scaled to the 0-1000 range the sinusoid was designed for
 TIMESTEP_SCALE = 1000.0
@@ -37,9 +38,7 @@ class TimestepEmbedding(nn.Module):
     def forward(self, timesteps: torch.Tensor) -> torch.Tensor:
         half_channels = TIMESTEP_FREQUENCY_CHANNELS // 2
         exponent = math.log(SINUSOID_BASE) / (half_channels - 1)
-        frequencies = torch.exp(
-            torch.arange(half_channels, device=timesteps.device).float() * -exponent
-        )
+        frequencies = torch.exp(torch.arange(half_channels, device=timesteps.device).float() * -exponent)
         angles = TIMESTEP_SCALE * timesteps.float()[:, None] * frequencies[None, :]
         sinusoid = torch.cat((angles.sin(), angles.cos()), dim=-1)
         return self.time_mlp(sinusoid.to(self.time_mlp[0].weight.dtype))
@@ -56,9 +55,7 @@ class GlobalResponseNorm(nn.Module):
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         # note (XXXXRT666): the norm runs over frames, so every frame depends on the whole sequence
         frame_norms = torch.linalg.vector_norm(hidden_states, dim=1, keepdim=True)
-        relative_norms = frame_norms / (
-            frame_norms.mean(dim=-1, keepdim=True) + GLOBAL_RESPONSE_NORM_EPSILON
-        )
+        relative_norms = frame_norms / (frame_norms.mean(dim=-1, keepdim=True) + GLOBAL_RESPONSE_NORM_EPSILON)
         return self.gamma * (hidden_states * relative_norms) + self.beta + hidden_states
 
 
@@ -79,9 +76,7 @@ class ConvNeXtV2Block(nn.Module):
         self.grn = GlobalResponseNorm(inner_channels)
         self.pwconv2 = nn.Linear(inner_channels, channels)
 
-    def forward(
-        self, hidden_states: torch.Tensor, valid_mask: torch.Tensor | None
-    ) -> torch.Tensor:
+    def forward(self, hidden_states: torch.Tensor, valid_mask: torch.Tensor | None) -> torch.Tensor:
         hidden_states = mask_padding(hidden_states, valid_mask)
         mixed = self.dwconv(hidden_states.transpose(1, 2)).transpose(1, 2)
         mixed = F.gelu(self.pwconv1(self.norm(mixed)))
@@ -91,10 +86,7 @@ class ConvNeXtV2Block(nn.Module):
 
 def sinusoidal_position_table(channels: int, position_count: int) -> torch.Tensor:
     """Cosines then sines of position times frequency, [position_count, channels] float32."""
-    frequencies = 1.0 / (
-        SINUSOID_BASE
-        ** (torch.arange(0, channels, 2)[: channels // 2].float() / channels)
-    )
+    frequencies = 1.0 / (SINUSOID_BASE ** (torch.arange(0, channels, 2)[: channels // 2].float() / channels))
     angles = torch.outer(torch.arange(position_count), frequencies).float()
     return torch.cat((angles.cos(), angles.sin()), dim=-1)
 
@@ -110,18 +102,11 @@ class TextEmbedding(nn.Module):
             persistent=False,
         )
         self.text_blocks = nn.ModuleList(
-            [
-                ConvNeXtV2Block(channels, channels * inner_multiplier)
-                for _ in range(layer_count)
-            ]
+            [ConvNeXtV2Block(channels, channels * inner_multiplier) for _ in range(layer_count)]
         )
 
-    def forward(
-        self, conditioning: torch.Tensor, valid_mask: torch.Tensor | None
-    ) -> torch.Tensor:
-        positions = torch.arange(
-            conditioning.shape[1], device=conditioning.device
-        ).clamp(max=TEXT_MAX_POSITIONS - 1)
+    def forward(self, conditioning: torch.Tensor, valid_mask: torch.Tensor | None) -> torch.Tensor:
+        positions = torch.arange(conditioning.shape[1], device=conditioning.device).clamp(max=TEXT_MAX_POSITIONS - 1)
         hidden_states = conditioning + self.sinusoidal_positions[positions]
         for block in self.text_blocks:
             hidden_states = block(hidden_states, valid_mask)
@@ -152,9 +137,7 @@ class ConvolutionalPositionEmbedding(nn.Module):
             nn.Mish(),
         )
 
-    def forward(
-        self, hidden_states: torch.Tensor, valid_mask: torch.Tensor | None
-    ) -> torch.Tensor:
+    def forward(self, hidden_states: torch.Tensor, valid_mask: torch.Tensor | None) -> torch.Tensor:
         # note (XXXXRT666): run as channels-last 2D convolutions with the kernel along height; on H200 cuDNN takes 60-70 us for this grouped shape against about 400 us for conv1d, whose kernel lies along width
         hidden_states = hidden_states.unsqueeze(2).permute(0, 3, 1, 2)
         for convolution in (self.conv1d[0], self.conv1d[2]):
@@ -180,17 +163,13 @@ class InputEmbedding(nn.Module):
     The prompt and text columns of proj are applied once per sample by project_condition; each Euler step only projects the noisy mel and adds that cached projection.
     """
 
-    def __init__(
-        self, mel_channels: int, text_channels: int, hidden_channels: int
-    ) -> None:
+    def __init__(self, mel_channels: int, text_channels: int, hidden_channels: int) -> None:
         super().__init__()
         self.mel_channels = mel_channels
         self.proj = nn.Linear(2 * mel_channels + text_channels, hidden_channels)
         self.conv_pos_embed = ConvolutionalPositionEmbedding(hidden_channels)
 
-    def project_condition(
-        self, padded_prompt_mel: torch.Tensor, text_embedding: torch.Tensor
-    ) -> torch.Tensor:
+    def project_condition(self, padded_prompt_mel: torch.Tensor, text_embedding: torch.Tensor) -> torch.Tensor:
         """Prompt mel [batch, frames, mel] and text embedding [batch, frames, text] to [batch, frames, hidden]."""
         return F.linear(
             torch.cat((padded_prompt_mel, text_embedding), dim=-1),
@@ -206,7 +185,5 @@ class InputEmbedding(nn.Module):
     ) -> torch.Tensor:
         """Noisy mel [batch, frames, mel] plus each of the rows / batch condition copies in projected_condition [rows, frames, hidden]."""
         projected_mel = F.linear(noisy_mel, self.proj.weight[:, : self.mel_channels])
-        hidden_states = (
-            projected_condition.unflatten(0, (-1, noisy_mel.shape[0])) + projected_mel
-        ).flatten(0, 1)
+        hidden_states = (projected_condition.unflatten(0, (-1, noisy_mel.shape[0])) + projected_mel).flatten(0, 1)
         return self.conv_pos_embed(hidden_states, valid_mask) + hidden_states

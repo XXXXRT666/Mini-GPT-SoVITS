@@ -7,6 +7,7 @@ from typing import Literal
 
 from mini_gpt_sovits.sovits.config import SoVITSVersion
 
+
 MAX_REQUEST_CHARACTERS = 10_000
 DEFAULT_FLOW_STEPS: dict[SoVITSVersion, int] = {"v5dev": 32, "v5turbo": 4}
 DEFAULT_BLOCK_CACHE_THRESHOLD = 0.02

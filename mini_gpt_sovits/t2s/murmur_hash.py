@@ -4,11 +4,11 @@
 from __future__ import annotations
 
 import torch
+lazy import triton
 
 from mini_gpt_sovits.platform import current_platform
-
-lazy import triton
 lazy from mini_gpt_sovits.t2s.murmur_hash_triton import murmur_hash32_kernel
+
 
 UINT32_MASK = 0xFFFFFFFF
 
@@ -26,9 +26,7 @@ def torch_murmur3_mix(hashed: torch.Tensor, key: torch.Tensor) -> torch.Tensor:
     return (hashed * 5 + 0xE6546B64) & UINT32_MASK
 
 
-def torch_murmur_hash32(
-    seeds: torch.Tensor, positions: torch.Tensor, columns: torch.Tensor
-) -> torch.Tensor:
+def torch_murmur_hash32(seeds: torch.Tensor, positions: torch.Tensor, columns: torch.Tensor) -> torch.Tensor:
     """int64 [rows, columns] holding the uint32 hashes, in int64 arithmetic for devices without Triton."""
     seeds = seeds.to(torch.int64)[:, None]
     hashed = torch.zeros_like(seeds)
@@ -62,9 +60,7 @@ def multinomial_with_seed(
     return torch.argmax(noise, dim=1, keepdim=True)
 
 
-def triton_murmur_hash32(
-    seeds: torch.Tensor, positions: torch.Tensor, columns: torch.Tensor
-) -> torch.Tensor:
+def triton_murmur_hash32(seeds: torch.Tensor, positions: torch.Tensor, columns: torch.Tensor) -> torch.Tensor:
     rows = seeds.shape[0]
     count = columns.shape[0]
     hashed = torch.empty((rows, count), dtype=torch.uint32, device=seeds.device)
