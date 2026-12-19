@@ -31,7 +31,12 @@ def test_a_local_directory_is_served_as_it_is(tmp_path):
 
 def test_a_hub_entry_is_served_as_its_assembled_directory(tmp_path, monkeypatch):
     calls = []
-    monkeypatch.setattr(native, "resolve_checkpoint", lambda model, hub: calls.append((model, hub)) or tmp_path)
+
+    def resolve_checkpoint(model, hub):
+        calls.append((model, hub))
+        return tmp_path
+
+    monkeypatch.setattr(native, "resolve_checkpoint", resolve_checkpoint)
     assert native.model_directory("owner/entry", "modelscope") == tmp_path
     assert calls == [("owner/entry", "modelscope")]
 

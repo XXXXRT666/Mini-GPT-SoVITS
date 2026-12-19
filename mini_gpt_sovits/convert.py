@@ -23,6 +23,7 @@ import shutil
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 lazy import torch
 lazy from safetensors.torch import load_file, save_file
@@ -32,7 +33,10 @@ from mini_gpt_sovits.sovits.config import FLOW_MATCHING_VERSIONS, SOVITS_VERSION
 
 
 RELEASED_MODELS: dict[SoVITSVersion, str] = {
-    version: f"XXXXRT/GPT-SoVITS-{version}" for version in ("v2Pro", "v2ProPlus", "v5dev", "v5turbo")
+    "v2Pro": "XXXXRT/GPT-SoVITS-v2Pro",
+    "v2ProPlus": "XXXXRT/GPT-SoVITS-v2ProPlus",
+    "v5dev": "XXXXRT/GPT-SoVITS-v5dev",
+    "v5turbo": "XXXXRT/GPT-SoVITS-v5turbo",
 }
 # note (XXXXRT666): the original project's training writes these two bytes over the zip magic of fine-tuned SoVITS files.
 VERSION_TAGS: dict[bytes, SoVITSVersion] = {
@@ -105,11 +109,11 @@ class TrainingHyperparameters:
         return self.__dict__[name]
 
 
-def section(config: object) -> Mapping[str, object]:
+def section(config: Any) -> Mapping[str, Any]:
     return config.__dict__ if isinstance(config, TrainingHyperparameters) else config
 
 
-def load_training_file(path: Path) -> dict[str, object]:
+def load_training_file(path: Path) -> dict[str, Any]:
     """Load a GPT-SoVITS .ckpt or .pth without unpickling arbitrary classes."""
     data = bytearray(path.read_bytes())
     data[: len(ZIP_MAGIC)] = ZIP_MAGIC
