@@ -5,29 +5,30 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "mini-gpt-sovits"
 version = "0.1.0"
-description = "Fast GPT-SoVITS inference server for NVIDIA GPUs on Linux and Windows"
+description = "Fast GPT-SoVITS inference server for NVIDIA GPUs on Linux and Windows, and Apple Silicon with MLX"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.10"
 dependencies = [
-    "torch>=2.9",
-    "torchaudio>=2.9",
-    "torchcodec",
+    # note (XXXXRT666): macOS serves with the MLX runtime of native/, which needs only the Hub client here.
+    "huggingface-hub",
+    "torch>=2.9; sys_platform != 'darwin'",
+    "torchaudio>=2.9; sys_platform != 'darwin'",
+    "torchcodec; sys_platform != 'darwin'",
     "triton>=3.4; sys_platform == 'linux'",
     "triton-windows>=3.4; sys_platform == 'win32'",
-    "transformers>=5.0",
-    "tokenizers",
-    "safetensors",
-    "huggingface-hub",
-    "numpy",
+    "transformers>=5.0; sys_platform != 'darwin'",
+    "tokenizers; sys_platform != 'darwin'",
+    "safetensors; sys_platform != 'darwin'",
+    "numpy; sys_platform != 'darwin'",
     # note (XXXXRT666): the segmenter and pinyin dictionaries ship inside these packages, so their versions are pinned.
-    "jieba_fast==0.53",
-    "pypinyin==0.55.0",
-    "opencc==1.4.2",
-    "inflect>=7.3.1",
-    "fastapi",
-    "uvicorn",
+    "jieba_fast==0.53; sys_platform != 'darwin'",
+    "pypinyin==0.55.0; sys_platform != 'darwin'",
+    "opencc==1.4.2; sys_platform != 'darwin'",
+    "inflect>=7.3.1; sys_platform != 'darwin'",
+    "fastapi; sys_platform != 'darwin'",
+    "uvicorn; sys_platform != 'darwin'",
 ]
 
 [project.optional-dependencies]
@@ -35,7 +36,7 @@ fa3 = ["sgl-fa3; sys_platform == 'linux'"]
 test = ["pytest"]
 
 [project.scripts]
-mini-gpt-sovits = "mini_gpt_sovits.server:main"
+mini-gpt-sovits = "mini_gpt_sovits.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["mini_gpt_sovits*"]
