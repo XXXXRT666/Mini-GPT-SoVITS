@@ -107,6 +107,7 @@ class HostAudioCopy:
         self.buffer: torch.Tensor | None = None
         self.copied = torch.cuda.Event()
 
+    @torch.inference_mode()
     def __call__(self, samples: torch.Tensor) -> np.ndarray:
         if self.buffer is None or self.buffer.numel() < samples.numel():
             self.buffer = torch.empty(

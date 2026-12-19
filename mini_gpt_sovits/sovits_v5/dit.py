@@ -18,11 +18,15 @@ from mini_gpt_sovits.sovits_v5.dit_embeddings import (
     TimestepEmbedding,
 )
 from mini_gpt_sovits.sovits_v5.mel import MEL_CHANNELS
-from mini_gpt_sovits.platform import current_platform
+from mini_gpt_sovits.platform import HAS_FA3_WHEEL, current_platform
 
 if current_platform.is_cuda():
     import triton
     import triton.language as tl
+else:
+    pass
+
+if HAS_FA3_WHEEL:
     from sgl_fa3 import flash_attn_varlen_func
 else:
     pass
