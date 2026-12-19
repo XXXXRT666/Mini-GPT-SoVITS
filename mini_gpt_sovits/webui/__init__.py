@@ -15,6 +15,6 @@ PAGE = Path(__file__).with_name("index.html")
 def mount(app: FastAPI) -> None:
     page = PAGE.read_text(encoding="utf-8")
 
-    @app.get("/", include_in_schema=False)
+    @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
     async def webui() -> HTMLResponse:
         return HTMLResponse(page)
