@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import sys
 
+lazy from mini_gpt_sovits import native, server
+
 
 def main(argv: list[str] | None = None) -> None:
     if sys.platform == "darwin":
-        from mini_gpt_sovits.native import main as serve
+        native.main(argv)
     else:
-        from mini_gpt_sovits.server import main as serve
-    serve(argv)
+        server.main(argv)

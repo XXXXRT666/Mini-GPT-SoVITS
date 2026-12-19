@@ -7,6 +7,8 @@ import functools
 
 import torch
 
+lazy import torchaudio.compliance.kaldi as kaldi
+
 
 @functools.lru_cache(maxsize=32)
 def mel_banks(
@@ -21,8 +23,6 @@ def mel_banks(
     Note (Jiaxin Deng): torchaudio rebuilds this table inside every
     kaldi.fbank call; under load it is about a fifth of an ASR process.
     """
-    import torchaudio.compliance.kaldi as kaldi
-
     banks, _ = kaldi.get_mel_banks(
         num_mel_bins,
         padded_window_size,
@@ -53,8 +53,6 @@ def cached_fbank(
     Note (Jiaxin Deng): the defaults every caller shares are inlined so the
     table can be keyed by the few that vary; bit-identity is asserted in tests.
     """
-    import torchaudio.compliance.kaldi as kaldi
-
     device, dtype = waveform.device, waveform.dtype
     (
         wav,

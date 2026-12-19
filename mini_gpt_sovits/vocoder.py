@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import queue
 import threading
@@ -248,8 +249,6 @@ def host_pcm16(
 
 def load_sovits_config(checkpoint: Path) -> SoVITSConfig | SoVITSV5Config:
     """The hyperparameters in sovits/config.json: the VITS decoder's for the v2 family, the flow model's for V5."""
-    import json
-
     config = json.loads((checkpoint / "sovits" / "config.json").read_text(encoding="utf-8"))
     if config["version"] in ("v5dev", "v5turbo"):
         return SoVITSV5Config(**config)
