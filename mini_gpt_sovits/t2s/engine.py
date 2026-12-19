@@ -326,7 +326,9 @@ class TextToSemanticEngine:
         if self.runner.can_burst(states):
             steps = self.burst_steps(jobs)
             slots = self.kv_pool.allocate(len(jobs) * steps).view(len(jobs), steps)
-            draws = self.runner.decode_burst(pool_rows, seq_lens, slots)
+            draws = self.runner.decode_burst(
+                pool_rows, seq_lens, slots, top_k=self.runner.uses_top_k(states)
+            )
         else:
             steps = 1
             slots = self.kv_pool.allocate(len(jobs))

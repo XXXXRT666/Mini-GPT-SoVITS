@@ -393,6 +393,8 @@ class TextToSemanticRunner:
         self.sampler_graphs: dict[int, torch.cuda.CUDAGraph] = {}
         self.top_k_graphs: dict[int, torch.cuda.CUDAGraph] = {}
         self.decode_graphs: dict[int, torch.cuda.CUDAGraph] = {}
+        # note (XXXXRT666): rows with top_p below 1 or a top_k past TOP_K_LIMIT burst through these, with the sorted sampler in place of the top-k kernel.
+        self.general_decode_graphs: dict[int, torch.cuda.CUDAGraph] = {}
         self.prefill_graphs: dict[tuple[int, int], PrefillGraph] = {}
         self.fused_prefill = (
             model.decode_norm is not None
@@ -434,7 +436,11 @@ class TextToSemanticRunner:
 
     @property
     def largest_graph_batch(self) -> int:
-        return self.sampler_graph_batch_sizes[-1] if self.decode_graphs else 0
+        return (
+            self.sampler_graph_batch_sizes[-1]
+            if self.decode_graphs or self.general_decode_graphs
+            else 0
+        )
 
     def capture_sampler_graphs(
         self, vocab_size: int, device: torch.device, compile_sampler: bool
@@ -466,6 +472,10 @@ class TextToSemanticRunner:
                 pass
         else:
             pass
+        if self.prefill_graphs:
+            draws.append((self.general_decode_graphs, self.decode_general_rows))
+        else:
+            pass
         with torch.no_grad():
             for batch_size, (graphs, draw) in product(
                 reversed(self.sampler_graph_batch_sizes), draws
@@ -485,7 +495,7 @@ class TextToSemanticRunner:
                 ):
                     draw(batch_size)
                 graphs[batch_size] = graph
-        if self.decode_graphs:
+        if self.decode_graphs or self.general_decode_graphs:
             warm_burst_decode_kernels(
                 self.kv_pool.req_to_token,
                 self.row_finished,
@@ -504,6 +514,16 @@ class TextToSemanticRunner:
 
     def decode_top_k_rows(self, batch_size: int) -> None:
         """Capture one full step over the live request table, without repacking KV indices."""
+        use_pdl, use_gdc = self.decode_logits_rows(batch_size)
+        self.draw_top_k_rows(batch_size, launch_pdl=use_pdl, use_gdc=use_gdc)
+
+    def decode_general_rows(self, batch_size: int) -> None:
+        """decode_top_k_rows with the sorted sampler, which applies any top_k and top_p."""
+        self.decode_logits_rows(batch_size)
+        self.draw_graph_rows(batch_size)
+
+    def decode_logits_rows(self, batch_size: int) -> tuple[bool, bool]:
+        """One decode step's logits into graph_logits; returns whether its kernels launched with PDL and GDC."""
         pool = self.kv_pool
         indices = pool.req_to_token
         model = self.model
@@ -631,7 +651,7 @@ class TextToSemanticRunner:
                     launch_pdl=use_pdl,
                 )
         model.compute_logits(hidden, out=self.graph_logits[:batch_size])
-        self.draw_top_k_rows(batch_size, launch_pdl=use_pdl, use_gdc=use_gdc)
+        return use_pdl, use_gdc
 
     def draw_top_k_rows(
         self,
@@ -819,8 +839,13 @@ class TextToSemanticRunner:
         )
 
     def can_burst(self, states: list[TextToSemanticState]) -> bool:
-        """Captured multi-step decode covers batches up to the largest graph whose rows all use plain top-k."""
-        return 0 < len(states) <= self.largest_graph_batch and self.uses_top_k(states)
+        """Captured multi-step decode covers batches up to the largest graph."""
+        if not 0 < len(states) <= self.largest_graph_batch:
+            return False
+        else:
+            return bool(
+                self.decode_graphs if self.uses_top_k(states) else self.general_decode_graphs
+            )
 
     @torch.no_grad()
     def decode_burst(
@@ -828,8 +853,10 @@ class TextToSemanticRunner:
         pool_rows: torch.Tensor,
         seq_lens: torch.Tensor,
         burst_slots: torch.Tensor,
+        *,
+        top_k: bool,
     ) -> torch.Tensor:
-        """Run burst_slots.shape[1] captured steps for pool_rows, writing step s of each row at burst_slots[:, s].
+        """Run burst_slots.shape[1] captured steps for pool_rows, writing step s of each row at burst_slots[:, s]; top_k picks the top-k kernel's graphs over the sorted sampler's.
 
         seq_lens [rows] is each row's KV length before the burst. Rows the device has finished stay idle and draw -1. Returns the draws [rows, steps] on the device; each active row's last draw becomes its next input.
         """
@@ -851,7 +878,7 @@ class TextToSemanticRunner:
             self.scratch_pool_row,
             self.eos_token_id,
         )
-        graph = self.decode_graphs[capacity]
+        graph = (self.decode_graphs if top_k else self.general_decode_graphs)[capacity]
         for step in range(burst_steps):
             graph.replay()
             advance_burst_decode(
