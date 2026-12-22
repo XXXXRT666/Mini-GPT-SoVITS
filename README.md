@@ -68,6 +68,8 @@ curl -s http://127.0.0.1:8000/v1/audio/speech -H 'Content-Type: application/json
   -o out.wav
 ```
 
+With sentence splitting enabled (the default), `input` accepts up to 30,000 characters, including punctuation and line breaks. `max_new_tokens` sets the semantic token budget for the entire request. It defaults to 270,000 and accepts values from 1 to 270,000. At 25 tokens per second, the default covers up to three hours of speech at normal speed. Per-sentence limits still apply.
+
 `ref_audio` is a file path on the server or a base64 `data:` URI, 3–10 seconds long. With `"stream": true`, audio is returned as each sentence completes: by default a WAV header without a length followed by 16-bit PCM, raw PCM with `"response_format": "pcm"`, or server-sent events with `"stream_format": "sse"`. The `x-speech-id` response header carries the request ID; the outcome of a streamed request (finish reason and token counts, or the error) is available at `GET /v1/audio/speech/{id}` for ten minutes.
 
 On macOS the server processes one request at a time and queues up to two more (`--max-queued-requests`); further requests receive 503. `ref_audio` may refer only to files under `--allowed-local-media-path`. `--semantic-bits 16` runs the text-to-semantic model in float16 instead of 6-bit quantization, and `--native-server` or the `MINI_GPT_SOVITS_NATIVE_SERVER` environment variable selects a runtime built elsewhere.

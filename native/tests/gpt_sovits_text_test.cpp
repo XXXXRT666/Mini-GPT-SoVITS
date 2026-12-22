@@ -101,9 +101,9 @@ void TestSplitSentences() {
        {Repeat("甲", 48) + "1,200.50" + Repeat("乙", 49) + "。",
         Repeat("甲", 48) + "1,200.50|" + Repeat("乙", 49) + "。"}},
       JoinedSentences);
-  JoinedSentences(Repeat("好", 10000));
-  RequireRejected("10001 characters", "Text is longer than 10000 characters",
-                  [] { JoinedSentences(Repeat("好", 10001)); });
+  JoinedSentences(Repeat("好", 30000));
+  RequireRejected("30001 characters", "Text is longer than 30000 characters",
+                  [] { JoinedSentences(Repeat("好", 30001)); });
   RequireRejected("empty text", "Text is empty", [] { JoinedSentences(" "); });
   RequireRejected("punctuation", "Text has nothing to speak",
                   [] { JoinedSentences("。。。"); });

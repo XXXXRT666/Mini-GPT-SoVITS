@@ -9,12 +9,12 @@
 //       [--max-semantic-batch N] [--max-decode-batch N]
 //       [--semantic-bits 6|16] [--full-precision] [--web-ui PAGE]
 //
-// Request fields: input (at most 10000 characters), model (the served name,
+// Request fields: input (at most 30000 characters), model (the served name,
 // when given), voice (or speaker; only "default"), language (Chinese, the
 // default, or Auto, reading Latin letters as English, or English),
 // response_format (wav, the default, or pcm), stream, stream_format (audio or
 // sse), speed (0.25 to 4), top_k, top_p, temperature, repetition_penalty, seed,
-// max_new_tokens (semantic tokens, 25 a second, at most 90000) and
+// max_new_tokens (semantic tokens, 25 a second, at most 270000) and
 // stage_params: preprocessing.split_sentences, and vocoder.noise_scale for
 // v2Pro and v2ProPlus or vocoder.sample_steps and vocoder.cfg_rate for V5.
 // Every request clones the voice of ref_audio, whose transcript is ref_text,

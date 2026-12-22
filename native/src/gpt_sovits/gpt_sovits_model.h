@@ -19,8 +19,8 @@
 
 namespace gpt_sovits {
 
-// Semantic tokens a request may generate: one hour at 25 a second.
-inline constexpr int kMaxRequestSemanticTokens = 90000;
+// Three hours at 25 semantic tokens per second across all sentences.
+inline constexpr int kMaxRequestSemanticTokens = 270000;
 
 // What MLX may keep of freed buffers, which the batches of a long text seldom
 // reuse, for a program to set before it synthesizes.

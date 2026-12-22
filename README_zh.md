@@ -68,6 +68,8 @@ curl -s http://127.0.0.1:8000/v1/audio/speech -H 'Content-Type: application/json
   -o out.wav
 ```
 
+默认开启分句，`input` 最多接受 30,000 个字符，标点和换行也计入长度。`max_new_tokens` 控制整篇共享的语义 token 预算，取值范围为 1 到 270,000，默认值为 270,000。按每秒 25 个语义 token 计算，默认预算在正常语速下约对应 3 小时语音。每段仍有独立的长度限制。
+
 `ref_audio` 可以是服务器上的文件路径或 base64 编码的 `data:` URI，时长须为 3–10 秒。设置 `"stream": true` 后，每句合成完成即返回：默认格式为不含长度信息的 WAV 头加 16 位 PCM；设置 `"response_format": "pcm"` 时返回原始 PCM；设置 `"stream_format": "sse"` 时以 server-sent events 返回。响应头 `x-speech-id` 为本次请求的 ID；流式请求的结果（结束原因与 token 数，或错误信息）可通过 `GET /v1/audio/speech/{id}` 查询，保留十分钟。
 
 在 macOS 上，服务每次处理一个请求，排队上限为两个（`--max-queued-requests`），超出的请求返回 503。`ref_audio` 仅能引用 `--allowed-local-media-path` 目录下的文件。`--semantic-bits 16` 使文本到语义模型以 float16 运行，而非 6 bit 量化；`--native-server` 或环境变量 `MINI_GPT_SOVITS_NATIVE_SERVER` 可指定在其他位置编译的运行时。

@@ -20,7 +20,7 @@ namespace gpt_sovits {
 // kEnglish reads everything as English.
 enum class TextLanguage { kChinese, kEnglish };
 
-inline constexpr size_t kMaxRequestCharacters = 10000;
+inline constexpr size_t kMaxRequestCharacters = 30000;
 
 // The sentences to synthesize one by one: balanced for length within each
 // line, punctuation kept. Throws std::invalid_argument for text that is
