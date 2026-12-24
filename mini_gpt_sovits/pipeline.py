@@ -166,6 +166,8 @@ class Pipeline:
             block_cache_warmup_steps=options.block_cache_warmup_steps,
             block_cache_downsample=options.block_cache_downsample,
         )
+        self.engine.is_backlogged = self.vocoder.is_backlogged
+        self.vocoder.on_batch = self.engine.wake
         self.sample_rate = self.vocoder.sample_rate
         # note (XXXXRT666): sentences reach the vocoder in groups of its batch size while the rest of a document still decodes.
         self.prefix_rows = self.vocoder.batch_size if is_cuda else 0

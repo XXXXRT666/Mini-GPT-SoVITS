@@ -83,6 +83,10 @@ class VocoderSentence:
     waveform: torch.Tensor | None = None
 
 
+def longest_sentence(job: SpeechJob) -> int:
+    return max(0 if codes is None else codes.numel() for codes in (row.semantic_ids for row in job.state.sentences))
+
+
 def leading_silence_samples(samples: np.ndarray, sample_rate: int) -> int:
     """Keep 50 ms before the first active 10 ms frame of the first sentence."""
     frame_samples = sample_rate // 100
@@ -247,6 +251,11 @@ def load_sovits_config(checkpoint: Path) -> SoVITSConfig | SoVITSV5Config:
         return SoVITSConfig(**config)
 
 
+# note (XXXXRT666): with this many full batches waiting for the vocoder, the text-to-semantic engine rests.
+BACKLOG_BATCHES = 3
+# note (XXXXRT666): a batch picks similar lengths from this many batches of waiting requests. Looking further raised V5turbo another 5% at 128 concurrent requests (H200), but its p95 latency by 30%.
+MATCHED_BATCHES = 2
+
 # note (XXXXRT666): a continue message carries the unfinished batch's generator and its jobs back through the queue.
 VocoderMessage = (
     tuple[Literal["complete", "prefix"], SpeechJob]
@@ -339,6 +348,7 @@ class Vocoder:
         self.sample_rate = self.synthesizer.sample_rate
         self.inbox: queue.SimpleQueue[VocoderMessage | None] = queue.SimpleQueue()
         self.pending: deque[VocoderMessage | None] = deque()
+        self.on_batch: Callable[[], None] = lambda: None
         self.thread = threading.Thread(target=self.loop, name="vocoder", daemon=True)
 
     def stream_context(self) -> torch.cuda.StreamContext | nullcontext[None]:
@@ -350,6 +360,10 @@ class Vocoder:
     def stop(self) -> None:
         self.inbox.put(None)
         self.thread.join()
+
+    def is_backlogged(self) -> bool:
+        """Whether enough requests wait to fill the next batches."""
+        return self.use_cuda_batches and self.inbox.qsize() + len(self.pending) >= BACKLOG_BATCHES * self.batch_size
 
     def submit_complete(self, job: SpeechJob) -> None:
         """All sentences of the request have their semantic ids."""
@@ -470,43 +484,45 @@ class Vocoder:
             return self.inbox.get()
 
     def collect(self, first: SpeechJob) -> list[SpeechJob]:
-        """Batch compatible complete requests behind the oldest one, scanning a bounded number of queued messages."""
+        """Batch the oldest request with the compatible ones whose sentences are closest in length, so that little of the batch is padding."""
         batch = [first]
         remaining = self.batch_size - len(first.state.sentences)
         if remaining <= 0 or first.state.vocoder_reference_key is None or first.state.stream is not None:
             return batch
         else:
-            deferred = []
-        for _ in range(self.batch_size - 1):
-            if self.pending:
-                message = self.pending.popleft()
-            else:
-                try:
-                    message = self.inbox.get_nowait()
-                except queue.Empty:
-                    break
-            if message is None or message[0] != "complete":
-                deferred.append(message)
+            pass
+        while not self.inbox.empty():
+            self.pending.append(self.inbox.get())
+        candidates = []
+        for message in self.pending:
+            if message is None or message[0] != "complete" or len(candidates) == MATCHED_BATCHES * self.batch_size:
                 break
             else:
                 candidate = message[1]
                 assert isinstance(candidate, SpeechJob)
-            if candidate.sink.cancelled:
-                continue
-            elif (
-                candidate.state.stream is not None
-                or len(candidate.state.sentences) > remaining
-                or not first.state.can_decode_with(candidate.state, self.default_flow_steps)
+            if (
+                not candidate.sink.cancelled
+                and candidate.state.stream is None
+                and len(candidate.state.sentences) <= remaining
+                and first.state.can_decode_with(candidate.state, self.default_flow_steps)
             ):
-                deferred.append(message)
+                candidates.append(candidate)
             else:
+                pass
+        length = longest_sentence(first)
+        candidates.sort(key=lambda candidate: abs(longest_sentence(candidate) - length))
+        for candidate in candidates:
+            if len(candidate.state.sentences) <= remaining:
                 batch.append(candidate)
                 remaining -= len(candidate.state.sentences)
-                if remaining == 0:
-                    break
-                else:
-                    pass
-        self.pending.extendleft(reversed(deferred))
+            else:
+                pass
+        taken = set(batch)
+        self.pending = deque(
+            message
+            for message in self.pending
+            if message is None or message[0] != "complete" or message[1] not in taken
+        )
         return batch
 
     def loop(self) -> None:
@@ -524,6 +540,7 @@ class Vocoder:
                         job.state.stream.waveforms.clear()
                     else:
                         pass
+                    self.on_batch()
                     continue
                 elif kind == "prefix":
                     jobs = [job]
@@ -531,6 +548,7 @@ class Vocoder:
                 else:
                     jobs = self.collect(job)
                     work = self.batches(jobs)
+            self.on_batch()
             try:
                 result = next(work)
             except Exception as error:

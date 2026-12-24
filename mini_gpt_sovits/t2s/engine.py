@@ -141,6 +141,8 @@ class TextToSemanticEngine:
         self.abort_lock = threading.Lock()
         self.thread = threading.Thread(target=self.loop, name="t2s-engine", daemon=True)
         self.failure: BaseException | None = None
+        # note (XXXXRT666): tells whether finished sentences pile up behind the engine; whoever sets it calls wake when that ends
+        self.is_backlogged: Callable[[], bool] = lambda: False
 
     def stream_context(self) -> torch.cuda.StreamContext | torch.device:
         if self.stream is not None:
@@ -162,6 +164,10 @@ class TextToSemanticEngine:
     def abort(self, group: object) -> None:
         with self.abort_lock:
             self.aborted_groups.add(group)
+        self.wake()
+
+    def wake(self) -> None:
+        """Have the engine thread look at its state again."""
         self.inbox.put(([], None))
 
     def loop(self) -> None:
@@ -171,10 +177,13 @@ class TextToSemanticEngine:
             pass
         try:
             with self.stream_context(), torch.inference_mode():
-                while self.take_inbox(block=not self.running and not self.pending and not self.waiting):
+                resting = False
+                while self.take_inbox(block=not self.pending and (resting or not self.running and not self.waiting)):
                     self.drop_aborted()
-                    launched = self.admit()
-                    if self.running:
+                    # note (XXXXRT666): sentences finished now would only queue, and decoding them in small batches would take GPU time from the vocoder; rows gather until it catches up
+                    resting = len(self.running) + len(self.waiting) < self.max_rows and self.is_backlogged()
+                    launched = not resting and self.admit()
+                    if self.running and not resting:
                         launched = self.launch_decode() or launched
                     else:
                         pass
