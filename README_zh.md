@@ -153,5 +153,5 @@ mini-gpt-sovits --model my-voice
 
 - `--torch-compile` 使用 torch.compile 编译解码器末尾的 LayerNorm 和 top-p 采样器。在 H100 上，该选项使 top-p 请求提速 2–9%，默认采样提速不足 3%，但会使启动时间增加 4–6 秒，因此默认关闭。
 - 若 Triton 编译失败，可设置 `MINI_GPT_SOVITS_DISABLE_TRITON=1` 改用纯 PyTorch 实现，但速度会下降数倍。
-- 在 Linux 的 SM90 显卡（H100、H200）上，T2S 模型的大部分计算以及 V2 Pro、V2 ProPlus 的声码器使用 `.cu` 文件中的 CUDA 核，已提前编译并随包发布（`mini_gpt_sovits/cubin`）。若加载失败，可设置 `MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS=1` 改用 Triton 实现，其他显卡默认使用该实现。修改 `.cu` 文件后需运行 `python packaging/compile_kernels.py`。
+- 在 RTX 30、40、50 系以及 A100、H100、H200 上，T2S 模型的大部分计算以及 V2 Pro、V2 ProPlus 的声码器使用 `.cu` 文件中的 CUDA 核，已提前编译并随包发布（`mini_gpt_sovits/cubin`）。若加载失败，可设置 `MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS=1` 改用 Triton 实现，其他显卡默认使用该实现。修改 `.cu` 文件后需运行 `python packaging/compile_kernels.py`。`python packaging/tune_kernels.py` 可在当前显卡上测量两种实现的耗时。
 - 通过 `pip install -e .[test]` 安装测试依赖后运行 `pytest`，即可执行 CPU 单元测试；在 macOS 上仅执行启动器相关测试。
