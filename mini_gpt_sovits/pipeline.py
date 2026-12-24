@@ -8,6 +8,7 @@ import queue
 import threading
 import uuid
 from collections.abc import Iterator, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import partial
 
@@ -60,6 +61,10 @@ class PipelineOptions:
     block_cache_threshold: float | None = None
     block_cache_warmup_steps: int | None = None
     block_cache_downsample: int = 4
+
+
+# note (XXXXRT666): requests that wait together share one pass through each BERT model.
+MAX_FRONTEND_REQUESTS = 8
 
 
 @dataclass(eq=False)
@@ -197,33 +202,44 @@ class Pipeline:
             torch.cuda.set_device(self.device)
         else:
             pass
-        stream = self.preprocessor.stream
         while (item := self.frontend_inbox.get()) is not None:
-            if item.sink.cancelled:
-                continue
-            else:
-                first = item.work is None
-            if first:
-                item.work = self.preprocessor.prepare_batches(item.request, stream_first=item.request.stream)
+            waiting = [item]
+            stopping = False
+            while len(waiting) < MAX_FRONTEND_REQUESTS and not self.frontend_inbox.empty():
+                following = self.frontend_inbox.get()
+                if following is None:
+                    stopping = True
+                    break
+                else:
+                    waiting.append(following)
+            self.prepare_waiting([work for work in waiting if not work.sink.cancelled])
+            if stopping:
+                break
             else:
                 pass
-            assert item.work is not None
-            try:
-                if stream is not None:
-                    with torch.cuda.stream(stream), torch.inference_mode():
-                        state = next(item.work)
-                        ready = self.frontend_events.record(stream)
-                else:
-                    with torch.inference_mode():
-                        state = next(item.work)
-                    ready = None
-                self.enqueue(item, state, ready, first=first)
-            except Exception as error:
-                if not isinstance(error, RequestError):
-                    logger.exception("Frontend failed")
-                else:
-                    pass
-                item.sink.fail(error)
+
+    def prepare_waiting(self, waiting: list[FrontendWork]) -> None:
+        """Bring each request to its next state for the engine."""
+        stream = self.preprocessor.stream
+        with nullcontext() if stream is None else torch.cuda.stream(stream), torch.inference_mode():
+            fresh = [item for item in waiting if item.work is None]
+            encoded = self.preprocessor.encode_waiting([item.request for item in fresh])
+            for item, texts in zip(fresh, encoded, strict=True):
+                item.work = self.preprocessor.prepare_batches(
+                    item.request, stream_first=item.request.stream, encoded=texts
+                )
+            for item in waiting:
+                assert item.work is not None
+                try:
+                    state = next(item.work)
+                    ready = None if stream is None else self.frontend_events.record(stream)
+                    self.enqueue(item, state, ready, first=item in fresh)
+                except Exception as error:
+                    if not isinstance(error, RequestError):
+                        logger.exception("Frontend failed")
+                    else:
+                        pass
+                    item.sink.fail(error)
 
     def enqueue(
         self,
