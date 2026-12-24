@@ -14,7 +14,7 @@ import torch.nn.functional as F
 from mini_gpt_sovits import nn
 from mini_gpt_sovits.sovits.config import SEMANTIC_FRAME_STRIDE
 from mini_gpt_sovits.sovits.conv import Convolution, Tile, weight_and_bias
-from mini_gpt_sovits.utils.cuda_kernels import Kernel
+from mini_gpt_sovits.utils.cuda_kernels import Kernel, kernel_target
 
 
 if TYPE_CHECKING:
@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 
 ATTENTION_QUERIES = 32
+ATTENTION_WINDOW = 112  # keys in shared memory at a time where a block cannot have all of them
 EMBED_PIECES = 256
 # note (XXXXRT666): a row past offset 4 pads the learned relative keys and values, which attention.cu reads 16 at a time.
 RELATIVE_ROWS = 16
@@ -57,6 +58,7 @@ class Attention:
 
     def __init__(self, dim: int, keys: int, relative: tuple[torch.Tensor, torch.Tensor] | None) -> None:
         self.scale = 1 / math.sqrt(dim)
+        keys = keys if kernel_target().large_shared else min(keys, ATTENTION_WINDOW)
         self.kernel = attention_kernel("attention", f"DIM={dim}", f"KEYS={keys}", f"REL={int(relative is not None)}")
         self.relative = [
             fp16(F.pad(offsets[0], (0, 0, 0, RELATIVE_ROWS - offsets.shape[1]))) for offsets in relative or ()

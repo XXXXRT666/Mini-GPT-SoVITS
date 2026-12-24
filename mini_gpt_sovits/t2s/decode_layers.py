@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""One decode step as a chain of dependent launches (decode.cu), two per layer: attention, then the MLP.
+"""One decode step as a chain of launches (decode.cu), two per layer: attention, then the MLP.
 
-Each kernel lets the next one start at once, reads its weights and the committed KV cache, waits for the previous kernel, and only then touches what that kernel wrote. A kernel therefore finishes the previous one's block itself: it adds the summed update to the residual and normalizes before its own projection.
+With programmatic dependent launch, each kernel lets the next one start at once, reads its weights and the committed KV cache, waits for the previous kernel, and only then touches what that kernel wrote. Without it, each kernel brings the weights of the next one to the L2 cache. Either way a kernel finishes the previous one's block itself: it adds the summed update to the residual and normalizes before its own projection.
 """
 
 from __future__ import annotations
@@ -14,12 +14,13 @@ import torch
 
 from mini_gpt_sovits.t2s.kv_pool import KVPool
 from mini_gpt_sovits.t2s.model import GPTSoVITSTextToSemanticModel
-from mini_gpt_sovits.utils.cuda_kernels import Kernel
+from mini_gpt_sovits.utils.cuda_kernels import Kernel, Target, kernel_target, pack_fragments
 
 
 HEADS, HEAD_DIM, WIDTH = 16, 32, 512
-LOGIT_TILE, UNIT_TILE = 128, 64
+LOGIT_TILE = 128
 GROUP_ROWS = 8
+TABLE_HEAD = 8  # HEAD of decode.cu
 # note (XXXXRT666): past this many rows the Triton kernels are faster (H200: 1.19 against 1.40 ms a step at 128 rows).
 MAX_DECODE_LAYER_ROWS = 64
 
@@ -31,21 +32,39 @@ class Layout:
     head_rows: int
     """Rows sharing one attention block."""
     window: int
-    """Cached tokens a row holds in shared memory at a time, a multiple of 64."""
+    """Cached tokens a row holds in shared memory at a time, a multiple of 64, on targets with dependent launch."""
     groups: int
     """Groups of 8 rows in an MLP or head block."""
+    units: int
+    """Units of the hidden layer in an MLP block."""
 
 
-def layout(rows: int) -> Layout:
-    """The fastest cut of each batch size at about 300 cached tokens a row (H200)."""
-    if rows <= 4:
-        return Layout(1, 512, 1)
+def layout(rows: int, target: Target) -> Layout:
+    """The fastest cut of each batch size at about 300 cached tokens a row (H200, with the features of the target). Only Hopper has more than 100 KB of shared memory for a block."""
+    if not target.dependent:
+        if rows <= 8:
+            return Layout(1, 0, 1, 32)
+        elif rows <= 16:
+            return Layout(2, 0, 1, 64)
+        elif rows <= 32:
+            return Layout(4, 0, 1, 64)
+        else:
+            return Layout(8, 0, 2, 64)
+    elif not target.large_shared:
+        if rows <= 8:
+            return Layout(1, 512, 1, 64)
+        elif rows <= 16:
+            return Layout(2, 256, 1, 64)
+        else:
+            return Layout(4, 128, 1 if rows <= 32 else 2, 64)
+    elif rows <= 4:
+        return Layout(1, 512, 1, 64)
     elif rows <= 16:
-        return Layout(2, 512, 1)
+        return Layout(2, 512, 1, 64)
     elif rows <= 32:
-        return Layout(4, 320, 1)
+        return Layout(4, 320, 1, 64)
     else:
-        return Layout(4, 320, 4)
+        return Layout(4, 320, 2, 64)
 
 
 def supports_decode_layers(model: GPTSoVITSTextToSemanticModel) -> bool:
@@ -68,17 +87,12 @@ def sample_kernel() -> Kernel:
     return Kernel("t2s/sample.cu", "sample")
 
 
-def pack_fragments(weight: torch.Tensor) -> torch.Tensor:
-    """[M, K] FP16 to [M / 16, K / 16, 32, 8]: each lane reads its m16n8k16 fragment with one 16-byte load."""
-    outputs, inputs = weight.shape
-    weight = torch.nn.functional.pad(weight, (0, 0, 0, -outputs % 16))
-    tiles = weight.view(-1, 16, inputs // 16, 16).permute(0, 2, 1, 3).reshape(-1, inputs // 16, 256)
-    lane = torch.arange(32)
-    group, quad = lane >> 2, lane & 3
-    order = [
-        (group + row) * 16 + quad * 2 + column for start in (0, 8) for row in (0, 8) for column in (start, start + 1)
-    ]
-    return tiles[:, :, torch.stack(order, 1).flatten().to(weight.device)].view(-1, inputs // 16, 32, 8).contiguous()
+def pack_together(*layers: torch.nn.Linear) -> tuple[torch.Tensor, ...]:
+    """The fragments of each layer, one after the other in one allocation."""
+    packed = [pack_fragments(layer.weight) for layer in layers]
+    whole = torch.cat([fragments.flatten(0, 1) for fragments in packed])
+    parts = whole.split([fragments.shape[0] * fragments.shape[1] for fragments in packed])
+    return tuple(part.view_as(fragments) for part, fragments in zip(parts, packed, strict=True))
 
 
 class DecodeLayers:
@@ -86,10 +100,12 @@ class DecodeLayers:
 
     def __init__(self, model: GPTSoVITSTextToSemanticModel) -> None:
         self.model = model
-        self.qkv = [pack_fragments(layer.qkv_projection.weight) for layer in model.layers]
-        self.output = [pack_fragments(layer.output_projection.weight) for layer in model.layers]
-        self.up = [pack_fragments(layer.up_projection.weight) for layer in model.layers]
-        self.down = [pack_fragments(layer.down_projection.weight) for layer in model.layers]
+        self.target = kernel_target()
+        # note (XXXXRT666): bytes of the next kernel's weights. All of them are up to 3% slower on an H200, and the L2 cache of the 30 series has only 2 to 6 MB.
+        self.prefetch_limit = 1 << 20
+        # note (XXXXRT666): the weights of one kernel lie together, so that the kernel before it can prefetch them as one range.
+        self.attention = [pack_together(layer.qkv_projection, layer.output_projection) for layer in model.layers]
+        self.mlp = [pack_together(layer.up_projection, layer.down_projection) for layer in model.layers]
         self.head = pack_fragments(model.semantic_head.weight)
 
     def step(
@@ -105,10 +121,16 @@ class DecodeLayers:
         model, layers, indices = self.model, self.model.layers, pool.req_to_token
         rows, vocabulary = logits.shape
         max_row = indices.shape[0] - 1
-        cut = layout(rows)
+        cut = layout(rows, self.target)
         # note (XXXXRT666): one module for the whole step. A launch that follows a kernel of another module costs about 0.45 us more (H200).
         norm_rows = 1 << (rows - 1).bit_length() if rows <= 4 else GROUP_ROWS
-        defines = f"RA={cut.head_rows}", f"PA={cut.window}", f"NT={cut.groups}", f"NR={norm_rows}"
+        defines = (
+            f"RA={cut.head_rows}",
+            f"PA={cut.window}",
+            f"NT={cut.groups}",
+            f"NR={norm_rows}",
+            f"UT={cut.units}",
+        )
         embed, attention, mlp, head = (decode_kernel(name, *defines) for name in ("embed", "attention", "mlp", "head"))
         padded = -(-rows // GROUP_ROWS) * GROUP_ROWS
         device = logits.device
@@ -117,17 +139,23 @@ class DecodeLayers:
         hidden = torch.empty((4, padded, WIDTH), dtype=torch.float16, device=device)
         residual = torch.empty((padded, WIDTH), dtype=torch.float16, device=device)
         words = 4 * padded * WIDTH
+        line = TABLE_HEAD + indices.stride(0)
+        cached = torch.empty((1 if self.target.dependent else rows, line), dtype=torch.int32, device=device)
         embed(
             (max(rows, -(-words // 1024)),),
             tokens,
             lengths,
             pool_rows,
+            slots,
+            indices,
+            indices.stride(0),
             model.request_phone_counts,
             model.audio_embedding.weight,
             model.position_table,
             model.audio_position_alpha,
             residual,
             attention_sums,
+            cached,
             max_row,
             model.position_table.shape[0] - 1,
             rows,
@@ -139,8 +167,10 @@ class DecodeLayers:
             now, before = index % 2, (index + 1) % 2
             previous = layers[max(index - 1, 0)]
             norm = previous.feed_forward_norm
+            qkv, output = self.attention[index]
+            up, down = self.mlp[index]
             attention(
-                (HEADS, -(-rows // cut.head_rows)),
+                (-(-rows // cut.head_rows), HEADS),
                 residual,
                 mlp_sums[before],
                 previous.down_projection.bias,
@@ -148,26 +178,24 @@ class DecodeLayers:
                 norm.bias,
                 hidden[now],
                 attention_sums[before],
-                self.qkv[index],
+                qkv,
                 layer.qkv_projection.bias,
                 int(index == 0),
                 norm.eps,
                 attention_sums[now],
-                self.output[index],
+                output,
                 pool.get_key_buffer(index),
                 pool.get_value_buffer(index),
-                slots,
-                pool_rows,
-                lengths,
-                indices,
-                indices.stride(0),
-                max_row,
-                scale,
-                rows,
+                *(
+                    (slots, pool_rows, lengths, indices, indices.stride(0), max_row, scale, rows)
+                    if self.target.dependent
+                    else (cached, line, scale, rows, up, min(up.nbytes + down.nbytes, self.prefetch_limit))
+                ),
             )
             norm = layer.attention_norm
+            following = self.attention[index + 1] if index + 1 < len(layers) else (self.head,)
             mlp(
-                (layer.up_projection.out_features // UNIT_TILE, mlp_rows),
+                (mlp_rows, layer.up_projection.out_features // cut.units),
                 hidden[now],
                 attention_sums[now],
                 layer.output_projection.bias,
@@ -176,16 +204,18 @@ class DecodeLayers:
                 hidden[2 + now],
                 mlp_sums[before],
                 mlp_sums[now],
-                self.up[index],
+                up,
                 layer.up_projection.bias,
-                self.down[index],
+                down,
                 rows,
                 norm.eps,
+                following[0],
+                min(sum(weight.nbytes for weight in following), self.prefetch_limit),
             )
             residual = hidden[2 + now]
         norm = layers[-1].feed_forward_norm
         head(
-            (-(-vocabulary // LOGIT_TILE), mlp_rows),
+            (mlp_rows, -(-vocabulary // LOGIT_TILE)),
             residual,
             mlp_sums[(len(layers) - 1) % 2],
             layers[-1].down_projection.bias,

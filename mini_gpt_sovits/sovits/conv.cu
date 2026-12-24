@@ -2,19 +2,27 @@
 // dependent launch. CI input channels, TAPS and DIL of the kernel, LEFT frames
 // read before the current one. A block computes MB frames of NW * 8 output
 // channels. Shared memory holds the input as strips of 8 channels with 16 bytes
-// a frame, so a tap is only an offset of DIL * 16 bytes. WG warpgroups of 4
-// warps take MW tiles of 64 frames each and all NW tiles of 8 output channels.
-// Weights come in chunks of UN units of 16 input channels, RING of them in
-// shared memory.
+// a frame, so a tap is only an offset of DIL * 16 bytes. Weights come in chunks
+// of UN units of 16 input channels.
+// With wgmma, WG warpgroups of 4 warps take MW tiles of 64 frames each and all
+// NW tiles of 8 output channels, and RING chunks of weights are in shared
+// memory. Without it, WF * WO warps take MF tiles of 8 frames and MO tiles of
+// 16 output channels each.
 constexpr int STRIPS = CI / 8,
               UNITS = ((TAPS * STRIPS + 1) / 2 + UN - 1) / UN * UN,
               HALO = (TAPS - 1) * DIL;
-constexpr int THREADS = WG * 128, MB = WG * MW * 64;
+#if WGMMA
+constexpr int THREADS = WG * 128, MB = WG * MW * 64, PAD = 0;
+constexpr int CHUNKS = UNITS / UN, HELD = CHUNKS < RING ? CHUNKS : RING,
+              CHUNK_BYTES = UN * NW * 256;
 D int first_frame(int wp, int m) {
   return ((wp >> 2) * MW + m) * 64 + (wp & 3) * 16;
 }
-constexpr int ROWS = MB + HALO, CHUNKS = UNITS / UN,
-              HELD = CHUNKS < RING ? CHUNKS : RING, CHUNK_BYTES = UN * NW * 256;
+#else
+constexpr int THREADS = WF * WO * 32, MB = WF * MF * 8, NW = WO * MO * 2,
+              PAD = 8; // keeps neighbouring frames in different banks
+#endif
+constexpr int ROWS = MB + HALO;
 D float tanh_fast(float x) {
   const float e = exp_fast(2.f * (x > 20.f ? 20.f : x < -20.f ? -20.f : x));
   return (e - 1.f) / (e + 1.f);
@@ -22,10 +30,12 @@ D float tanh_fast(float x) {
 struct S {
   union {
     __align__(16) A4 in[STRIPS][ROWS];
-    __align__(16) u16 out[MB][NW * 8];
+    __align__(16) u16 out[MB][NW * 8 + PAD];
   };
+#if WGMMA
   __align__(16) A4 weight[RING][UN][2][NW * 8];
   __align__(16) u64 arrived[RING];
+#endif
 };
 SHARED(conv, sizeof(S))
 
@@ -53,6 +63,7 @@ conv(const u16 *x0, const u16 *x1, const u16 *x2, const u16 *residual,
   const int lane = threadIdx.x & 31, wp = threadIdx.x >> 5, row = blockIdx.z,
             f0 = blockIdx.x * MB, j = lane & 3, g = lane >> 2;
   const char *w = weight + (i64)blockIdx.y * UNITS * NW * 256;
+#if WGMMA
   float acc[MW][NW][4];
   stage_first<HELD>(s, w);
 #pragma unroll
@@ -60,12 +71,25 @@ conv(const u16 *x0, const u16 *x1, const u16 *x2, const u16 *residual,
 #pragma unroll
     for (int n = 0; n < NW; n++)
       acc[m][n][0] = acc[m][n][1] = acc[m][n][2] = acc[m][n][3] = 0.f;
+#else
+  const int wo = wp % WO, tile = wo * MO;
+  float acc[MO][MF][4];
+#pragma unroll
+  for (int o = 0; o < MO; o++)
+#pragma unroll
+    for (int f = 0; f < MF; f++)
+      acc[o][f][0] = acc[o][f][1] = acc[o][f][2] = acc[o][f][3] = 0.f;
+  Fragments<UN, MO> next;
+  next.load<WO * MO>((const A4 *)w, 0, tile);
+#endif
   wait_previous();
   const int valid = min(frames, lengths[row] * rate);
   const i64 in_base = (i64)row * frames * in_pitch;
   const int last8 = min(NW, (channels - (int)blockIdx.y * NW * 8) / 8);
   if (f0 >= valid) {
+#if WGMMA
     await_first<HELD>(s);
+#endif
     return;
   }
   {
@@ -177,6 +201,7 @@ conv(const u16 *x0, const u16 *x1, const u16 *x2, const u16 *residual,
       }
     }
 #endif
+#if WGMMA
     publish_writes();
     __syncthreads();
     const A4 *base = s.in[0] + (wp >> 2) * MW * 64;
@@ -232,6 +257,33 @@ conv(const u16 *x0, const u16 *x1, const u16 *x2, const u16 *residual,
       }
     __syncthreads();
   }
+#else
+    __syncthreads();
+    const int warp_frame = wp / WO * MF * 8;
+    multiply<UNITS, WO * MO, STRIPS, TAPS, ROWS>(
+        acc, s.in[0] + warp_frame, (const A4 *)w, tile, DIL, next);
+    if (FINISH == WAVE) {
+      if (g == 0)
+#pragma unroll
+        for (int i = 0; i < MF * 2; i++) {
+          const int f = f0 + warp_frame + (i >> 1) * 8 + j * 2 + (i & 1);
+          if (f < frames)
+            out[(i64)row * frames + f] =
+                f < valid ? f2h(tanh_fast(acc[0][i >> 1][i & 1] + h2f(bias[0])))
+                          : 0;
+        }
+      return;
+    }
+    __syncthreads();
+#pragma unroll
+    for (int o = 0; o < MO; o++)
+#pragma unroll
+      for (int i = 0; i < MF * 4; i++)
+        s.out[warp_frame + (i >> 2) * 8 + j * 2 + (i & 1)]
+             [(tile + o) * 16 + g + (i & 2) * 4] = f2h(acc[o][i >> 2][i & 3]);
+    __syncthreads();
+  }
+#endif
   const i64 frame0 = (i64)row * frames + f0;
   if (FINISH == GATE || FINISH == SAMPLE) {
     constexpr int H = NW / 2, UL = 4;

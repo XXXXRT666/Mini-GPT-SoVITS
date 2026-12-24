@@ -63,22 +63,3 @@ template <int HELD, class S> D void await_first(S &s) {
   for (int i = 0; i < HELD; i++)
     await(s, i, 0);
 }
-
-// Unit u of a convolution covers two strips of 8 input channels, as offsets of
-// 16 bytes from strip 0 at tap 0. Strips pair up inside a tap; the odd strips
-// of an odd count pair up across neighbouring taps.
-template <int COUNT, int LENGTH, int STRIDE>
-D void unit_strips(int dilation, int u, int &first, int &second) {
-  constexpr int HALF = COUNT / 2;
-  if (u < LENGTH * HALF) {
-    const int t = u / (HALF ? HALF : 1), k = u - t * HALF;
-    first = t * dilation + k * 2 * STRIDE, second = first + STRIDE;
-  } else {
-    int t = (u - LENGTH * HALF) * 2;
-    const bool real = (COUNT & 1) && t < LENGTH;
-    if (!real)
-      t = 0;
-    first = t * dilation + (real ? COUNT - 1 : 0) * STRIDE,
-    second = first + (real && t + 1 < LENGTH ? dilation : 0);
-  }
-}

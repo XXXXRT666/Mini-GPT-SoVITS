@@ -41,7 +41,7 @@ from mini_gpt_sovits.t2s.model import GPTSoVITSTextToSemanticModel
 from mini_gpt_sovits.t2s.murmur_hash import multinomial_with_seed
 from mini_gpt_sovits.t2s.row_graphs import RowGraphs
 from mini_gpt_sovits.t2s.top_k import SEMANTIC_VOCAB_SIZE, draw_top_k
-from mini_gpt_sovits.utils.cuda_kernels import supports_dependent_kernels
+from mini_gpt_sovits.utils.cuda_kernels import supports_cuda_kernels
 
 
 # note (XXXXRT666): temperatures are floored at this so a zero temperature still divides
@@ -385,7 +385,7 @@ class TextToSemanticRunner:
             and bool(self.sampler_graph_batch_sizes)
             and config.vocab_size == SEMANTIC_VOCAB_SIZE
             and supports_decode_layers(model)
-            and supports_dependent_kernels(device)
+            and supports_cuda_kernels(device)
         )
         self.decode_layers = DecodeLayers(model) if uses_row_graphs else None
         # note (XXXXRT666): whole prefills and bursts, in place of the graphs of single prefills and steps

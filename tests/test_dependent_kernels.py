@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The compiled kernels and the weight layouts they read; running them needs an SM90 GPU."""
+"""The compiled kernels and the weight layouts they read; running them needs a GPU."""
 
 import json
 
@@ -8,9 +8,9 @@ import torch
 import torch.nn.functional as F
 
 from mini_gpt_sovits import nn
-from mini_gpt_sovits.sovits.conv import pack_weight, upsampling_weight
-from mini_gpt_sovits.t2s.decode_layers import MAX_DECODE_LAYER_ROWS, layout, pack_fragments
-from mini_gpt_sovits.utils.cuda_kernels import PACKAGE, cubin_path
+from mini_gpt_sovits.sovits.conv import WarpTile, pack_tiles, pack_weight, upsampling_weight, warp_window
+from mini_gpt_sovits.t2s.decode_layers import MAX_DECODE_LAYER_ROWS, layout
+from mini_gpt_sovits.utils.cuda_kernels import PACKAGE, TARGETS, Target, cubin_path, pack_fragments
 
 
 @pytest.mark.parametrize(("stride", "size"), [(10, 16), (8, 16), (2, 2), (2, 8)])
@@ -48,14 +48,38 @@ def test_pack_fragments_gives_each_lane_its_part_of_a_tile() -> None:
     assert not packed[1, 0, 4:].any()
 
 
-def test_layouts_fit_the_attention_window() -> None:
+def test_pack_tiles_holds_the_units_of_pack_weight() -> None:
+    weight = torch.arange(32 * 24 * 3, dtype=torch.float32).view(32, 24, 3)
+    units, tiles = (pack(weight, channels=32, ahead=4) for pack in (pack_weight, pack_tiles))
+    assert tiles.shape == (1, 8, 2, 32, 8)
+    # note (XXXXRT666): lane 6 of tile 1 has outputs 17 and 25, inputs 4 and 5 of both strips.
+    expected = [units[0, 1, strip, output, column] for strip in (0, 1) for output in (17, 25) for column in (4, 5)]
+    torch.testing.assert_close(tiles[0, 1, 1, 6], torch.stack(expected))
+
+
+@pytest.mark.parametrize("target", TARGETS.values(), ids=lambda target: target.architecture)
+def test_layouts_fit_the_attention_window(target: Target) -> None:
     for rows in range(1, MAX_DECODE_LAYER_ROWS + 1):
-        cut = layout(rows)
-        assert cut.window % 64 == 0 and 8 % cut.head_rows == 0
+        cut = layout(rows, target)
+        assert 8 % cut.head_rows == 0 and cut.window % 64 == 0 and bool(cut.window) == target.dependent
+
+
+@pytest.mark.parametrize("initial", [512, 768])
+def test_tiles_without_wgmma_cover_the_generator(initial: int) -> None:
+    """All channels of a residual block, whole numbers of output tiles, and less than 100 KB for the input."""
+    widest_halo = (11 - 1) * 5
+    for channels in (initial >> step for step in range(1, 6)):
+        tile = WarpTile.for_shape(channels, channels) if channels >= 256 else warp_window(channels)[0]
+        assert channels >= 256 or 0 <= tile.channels - channels < 16
+        assert -(-channels // 16) * 16 % tile.channels == 0
+        assert (tile.frames + widest_halo) * channels * 2 < 99 * 1024
 
 
 def test_cubins_match_their_sources() -> None:
     """Run packaging/compile_kernels.py if this fails after a change to a .cu file."""
     variants = json.loads((PACKAGE / "cubin" / "kernels.json").read_text(encoding="utf-8"))
-    expected = {cubin_path(each["file"], each["wgmma"], tuple(each["defines"])) for each in variants}
+    targets = {target.architecture: target for target in TARGETS.values()}
+    expected = {
+        cubin_path(targets[each["target"]], each["file"], each["wgmma"], tuple(each["defines"])) for each in variants
+    }
     assert set((PACKAGE / "cubin").glob("*.cubin")) == expected

@@ -19,14 +19,26 @@ D void add_pair(int *row, int tile, int g, float lo, float hi) {
   atomicAdd((unsigned long long *)(row + tile * 16 + g * 2),
             (unsigned long long)v);
 }
+// Without dependent launch, a kernel asks for the next one's weights: they
+// reach L2 while it runs. Block `share` of `shares` takes its part.
+D void prefetch(const char *from, int bytes, int share, int shares) {
+  for (int i = share * 256 + threadIdx.x; i < bytes / 128; i += shares * 256)
+    asm volatile("prefetch.global.L2 [%0];" ::"l"(from + (i64)i * 128));
+}
 D int high_part(int lo, int hi) { return hi - (lo >> 31); }
 
 SHARED(embed, 0)
-// clears the summation buffers and embeds one row per block
+// Row r of the table `cached`, which saves the attention blocks one round trip
+// to memory: how many tokens the row has in the KV cache and the slot of the
+// new one, then from HEAD on the slots of the cached ones. Kernels that start
+// before their predecessor ends cannot use it, since it is new in every step.
+#define HEAD 8
+// clears the summation buffers, embeds one row per block and fills its table
 extern "C" __global__ void
 embed(const i64 *tokens, const i64 *lengths, const i64 *pool_rows,
-      const i64 *phones, const u16 *audio, const u16 *table, const u16 *alpha,
-      u16 *out, int *sums, int max_row, int max_position, int rows, int words) {
+      const i64 *slots, const int *idx, int stride, const i64 *phones,
+      const u16 *audio, const u16 *table, const u16 *alpha, u16 *out, int *sums,
+      int *cached, int max_row, int max_position, int rows, int words) {
   launch_next();
   const int row = blockIdx.x, ch = threadIdx.x * 2;
   float scale = h2f(*alpha);
@@ -38,7 +50,16 @@ embed(const i64 *tokens, const i64 *lengths, const i64 *pool_rows,
     int pr = (int)pool_rows[row];
     if (pr > max_row)
       pr = max_row;
-    int position = (int)lengths[row] - 1 - (int)phones[pr];
+    const int past = (int)lengths[row] - 1;
+#if !DEPENDENT
+    const int *from = idx + (i64)pr * stride;
+    int *to = cached + (i64)row * (HEAD + stride);
+    if (threadIdx.x == 0)
+      *(int2 *)to = make_int2(past, (int)slots[row]);
+    for (int i = threadIdx.x * 4; i < past; i += 1024)
+      *(int4 *)(to + HEAD + i) = *(const int4 *)(from + i);
+#endif
+    int position = past - (int)phones[pr];
     position = position < 0              ? 0
                : position > max_position ? max_position
                                          : position;
@@ -49,158 +70,201 @@ embed(const i64 *tokens, const i64 *lengths, const i64 *pool_rows,
         f2h(h2f(x >> 16) + h2f(f2h(scale * h2f(y >> 16)))) << 16;
   }
 }
-// h = norm(residual + update): one warp per row and 8-row group, 16 channels
-// per lane
-D void finish_norm(u16 (*hs)[520], const u16 *res, const int *upd,
-                   const u16 *ub, const u16 *gain, const u16 *shift, u16 *keep,
-                   int *clear, int row0, int rows, float eps, bool store) {
-  const int lane = threadIdx.x & 31, wp = threadIdx.x >> 5;
-  const int ch = lane * 16;
-  float gv[16], sv[16], bv[16];
+// c = N tiles of 16 outputs of K units of 16 inputs, for 8 rows of `from`, the
+// thread's first two inputs of its row. K is short enough for FP16 sums.
+template <int N, int K>
+D void product(float (*c)[4], const A4 *a, const u16 *from) {
+  u32 sums[N][2];
 #pragma unroll
-  for (int i = 0; i < 2; i++) {
-    A4 x = ldg(gain + ch + i * 8), y = ldg(shift + ch + i * 8),
-       z = ldg(ub + ch + i * 8);
+  for (int j = 0; j < N; j++)
+    sums[j][0] = sums[j][1] = 0;
 #pragma unroll
-    for (int j = 0; j < 4; j++) {
-      u32 xx = ((u32 *)&x)[j], yy = ((u32 *)&y)[j], zz = ((u32 *)&z)[j];
-      int q = i * 8 + j * 2;
-      gv[q] = h2f(xx & 0xffff);
-      gv[q + 1] = h2f(xx >> 16);
-      sv[q] = h2f(yy & 0xffff);
-      sv[q + 1] = h2f(yy >> 16);
-      bv[q] = h2f(zz & 0xffff);
-      bv[q + 1] = h2f(zz >> 16);
-    }
+  for (int k = 0; k < K; k++) {
+    const u32 b0 = *(const u32 *)(from + k * 16),
+              b1 = *(const u32 *)(from + k * 16 + 8);
+#pragma unroll
+    for (int j = 0; j < N; j++)
+      mma16(sums[j], a[j * K + k], b0, b1);
   }
-  wait_previous();
 #pragma unroll
-  for (int n = 0; n < NT; n++) {
-    int r = row0 + n * 8 + wp;
-    u16 *hr = hs[n * 8 + wp] + ch;
-    if (r >= rows) {
-      *(int4 *)hr = make_int4(0, 0, 0, 0);
-      *(int4 *)(hr + 8) = make_int4(0, 0, 0, 0);
-      continue;
-    }
-    float x[16], m = 0.f, q = 0.f;
-    int uw[16];
-#pragma unroll
-    for (int i = 0; i < 4; i++) {
-      int4 v = *(const int4 *)(upd + r * 512 + ch + i * 4);
-      uw[i * 4] = v.x;
-      uw[i * 4 + 1] = v.y;
-      uw[i * 4 + 2] = v.z;
-      uw[i * 4 + 3] = v.w;
-    }
-#pragma unroll
-    for (int i = 0; i < 2; i++) {
-      int4 rv = *(const int4 *)(res + r * 512 + ch + i * 8);
-#pragma unroll
-      for (int j = 0; j < 8; j++) {
-        u32 half = ((u32 *)&rv)[j >> 1];
-        half = (j & 1) ? half >> 16 : half & 0xffff;
-        int uu = i ? high_part(uw[2 * j], uw[2 * j + 1]) : uw[2 * j];
-        const float v =
-            h2f(f2h(h2f(half) + h2f(f2h(uu * (1.f / FIX) + bv[i * 8 + j]))));
-        x[i * 8 + j] = v;
-        m += v;
-        q += v * v;
-      }
-    }
-#pragma unroll
-    for (int b = 1; b < 32; b <<= 1) {
-      m += shuffle(m, b);
-      q += shuffle(q, b);
-    }
-    m *= 1.f / 512;
-    q = rsqrt(q * (1.f / 512) - m * m + eps);
-    int4 out[2];
-#pragma unroll
-    for (int j = 0; j < 8; j++)
-      ((u32 *)out)[j] =
-          f2h((x[2 * j] - m) * q * gv[2 * j] + sv[2 * j]) |
-          (f2h((x[2 * j + 1] - m) * q * gv[2 * j + 1] + sv[2 * j + 1]) << 16);
-    *(int4 *)hr = out[0];
-    *(int4 *)(hr + 8) = out[1];
-    if (store) {
-      if (keep) {
-        *(int4 *)(keep + r * 512 + ch) = out[0];
-        *(int4 *)(keep + r * 512 + ch + 8) = out[1];
-      }
-#pragma unroll
-      for (int i = 0; i < 4; i++)
-        *(int4 *)(clear + r * 512 + ch + i * 4) = make_int4(0, 0, 0, 0);
-    }
+  for (int j = 0; j < N; j++) {
+    c[j][0] = c[j][1] = c[j][2] = c[j][3] = 0.f;
+    add_half(c[j], sums[j]);
   }
 }
+// h = norm(residual + update) with one warp per row of NT groups of 8, 16
+// channels per lane
+struct RowNorm {
+  int row0, rows, wp, ch;
+  A4 gv[2], sv[2], bv[2], half[2], sum[4];
+  __device__ __forceinline__ RowNorm(int first_row, int row_limit) {
+    row0 = first_row, rows = row_limit, wp = threadIdx.x >> 5,
+    ch = (threadIdx.x & 31) * 16;
+  }
+  __device__ __forceinline__ void load_tables(const u16 *ub, const u16 *gain,
+                                              const u16 *shift) {
+#pragma unroll
+    for (int i = 0; i < 2; i++) {
+      gv[i] = ldg(gain + ch + i * 8);
+      sv[i] = ldg(shift + ch + i * 8);
+      bv[i] = ldg(ub + ch + i * 8);
+    }
+  }
+  // what the previous kernel wrote for group n
+  __device__ __forceinline__ void load_state(const u16 *res, const int *upd,
+                                             int n = 0) {
+    const int r = row0 + n * 8 + wp;
+    if (r >= rows)
+      return;
+#pragma unroll
+    for (int i = 0; i < 2; i++)
+      half[i] = ldg(res + r * 512 + ch + i * 8);
+#pragma unroll
+    for (int i = 0; i < 4; i++)
+      sum[i] = ldg(upd + r * 512 + ch + i * 4);
+  }
+  __device__ __forceinline__ void finish(u16 (*hs)[520], const u16 *res,
+                                         const int *upd, u16 *keep, int *clear,
+                                         float eps, bool store, float2 *) {
+    float g[16], c[16], b[16];
+#pragma unroll
+    for (int i = 0; i < 2; i++) {
+      halves(g + i * 8, gv[i]);
+      halves(c + i * 8, sv[i]);
+      halves(b + i * 8, bv[i]);
+    }
+#pragma unroll
+    for (int n = 0; n < NT; n++) {
+      const int r = row0 + n * 8 + wp;
+      u16 *hr = hs[n * 8 + wp] + ch;
+      if (r >= rows) {
+        *(int4 *)hr = *(int4 *)(hr + 8) = make_int4(0, 0, 0, 0);
+        continue;
+      }
+      if (n)
+        load_state(res, upd, n);
+      float x[16], m = 0.f, q = 0.f;
+#pragma unroll
+      for (int i = 0; i < 2; i++) {
+        halves(x + i * 8, half[i]);
+#pragma unroll
+        for (int j = 0; j < 8; j++) {
+          const u32 *u = (const u32 *)&sum[j >> 1] + (j & 1) * 2;
+          const int y = i ? high_part(u[0], u[1]) : u[0];
+          float &v = x[i * 8 + j];
+          v = h2f(f2h(v + h2f(f2h(y * (1.f / FIX) + b[i * 8 + j]))));
+          m += v;
+          q += v * v;
+        }
+      }
+#pragma unroll
+      for (int k = 1; k < 32; k <<= 1) {
+        m += shuffle(m, k);
+        q += shuffle(q, k);
+      }
+      m *= 1.f / 512;
+      q = rsqrt(q * (1.f / 512) - m * m + eps);
+#pragma unroll
+      for (int i = 0; i < 2; i++) {
+#pragma unroll
+        for (int j = 0; j < 8; j++) {
+          float &v = x[i * 8 + j];
+          v = (v - m) * q * g[i * 8 + j] + c[i * 8 + j];
+        }
+        const A4 y = pack(x + i * 8);
+        *(A4 *)(hr + i * 8) = y;
+        if (store && keep)
+          *(A4 *)(keep + r * 512 + ch + i * 8) = y;
+      }
+      if (store)
+#pragma unroll
+        for (int i = 0; i < 4; i++)
+          *(int4 *)(clear + r * 512 + ch + i * 4) = make_int4(0, 0, 0, 0);
+    }
+  }
+};
 // h = norm(residual + update) for a block of up to 4 rows, each spread over 8 /
 // ROWS warps. A lane takes 4-channel groups c, c + 1, c + 8, c + 9, which one
 // 16-byte load of the packed sums covers.
-template <int ROWS>
-D void finish_norm_spread(u16 (*hs)[520], const u16 *res, const int *upd,
-                          const u16 *ub, const u16 *gain, const u16 *shift,
-                          u16 *keep, int *clear, int row0, int rows, float eps,
-                          bool store, bool first, float2 *stat) {
-  constexpr int SP = ROWS == 1 ? 4 : 8 / ROWS, Q = 4 / SP;
-  const int lane = threadIdx.x & 31, wp = threadIdx.x >> 5, me = wp / SP,
-            r = row0 + me;
-  const bool live = wp < ROWS * SP && r < rows;
-  int ch[Q];
-  u32 gv[Q][2], sv[Q][2], bv[Q][2];
+template <int ROWS> struct SpreadNorm {
+  static constexpr int SP = ROWS == 1 ? 4 : 8 / ROWS, Q = 4 / SP;
+  int row0, rows, lane, wp, me, r, ch[Q];
+  bool live;
+  u32 gv[Q][2], sv[Q][2], bv[Q][2], half[Q][2];
+  int4 sum[Q];
+  __device__ __forceinline__ SpreadNorm(int first_row, int row_limit) {
+    row0 = first_row, rows = row_limit;
+    lane = threadIdx.x & 31, wp = threadIdx.x >> 5, me = wp / SP, r = row0 + me;
+    live = wp < ROWS * SP && r < rows;
 #pragma unroll
-  for (int i = 0; i < Q; i++) {
-    int q = ((wp % SP) * 32 + lane) * Q + i;
-    ch[i] = (q >> 2) * 16 + (q & 3) * 2;
-#pragma unroll
-    for (int j = 0; j < 2; j++) {
-      int c = ch[i] + j * 8;
-      gv[i][j] = *(const u32 *)(gain + c);
-      sv[i][j] = *(const u32 *)(shift + c);
-      bv[i][j] = *(const u32 *)(ub + c);
+    for (int i = 0; i < Q; i++) {
+      const int q = ((wp % SP) * 32 + lane) * Q + i;
+      ch[i] = (q >> 2) * 16 + (q & 3) * 2;
     }
   }
-  for (int i = threadIdx.x; i < 8 * 128; i += 256)
-    if ((i >> 7) >= ROWS || row0 + (i >> 7) >= rows)
-      *(int2 *)(hs[i >> 7] + (i & 127) * 4) = make_int2(0, 0);
-  wait_previous();
-  float x[Q][4], m = 0.f, v = 0.f;
-  if (live) {
-    u32 half[Q][2];
-    int4 sum[Q];
+  __device__ __forceinline__ void load_tables(const u16 *ub, const u16 *gain,
+                                              const u16 *shift) {
+#pragma unroll
+    for (int i = 0; i < Q; i++)
+#pragma unroll
+      for (int j = 0; j < 2; j++) {
+        const int c = ch[i] + j * 8;
+        gv[i][j] = *(const u32 *)(gain + c);
+        sv[i][j] = *(const u32 *)(shift + c);
+        bv[i][j] = *(const u32 *)(ub + c);
+      }
+  }
+  // what the previous kernel wrote
+  __device__ __forceinline__ void load_state(const u16 *res, const int *upd) {
 #pragma unroll
     for (int i = 0; i < Q; i++) {
-      half[i][0] = *(const u32 *)(res + r * 512 + ch[i]);
-      half[i][1] = *(const u32 *)(res + r * 512 + ch[i] + 8);
-      sum[i] = *(const int4 *)(upd + r * 512 + (ch[i] & ~15) + (ch[i] & 7) * 2);
-    }
-#pragma unroll
-    for (int i = 0; i < Q; i++) {
-      int u[4] = {sum[i].x, sum[i].z, high_part(sum[i].x, sum[i].y),
-                  high_part(sum[i].z, sum[i].w)};
-#pragma unroll
-      for (int j = 0; j < 4; j++) {
-        u32 a = half[i][j >> 1], b = bv[i][j >> 1];
-        a = j & 1 ? a >> 16 : a & 0xffff;
-        b = j & 1 ? b >> 16 : b & 0xffff;
-        float y =
-            first ? h2f(a)
-                  : h2f(f2h(h2f(a) + h2f(f2h(u[j] * (1.f / FIX) + h2f(b)))));
-        x[i][j] = y;
-        m += y;
-        v += y * y;
+      half[i][0] = half[i][1] = 0;
+      sum[i] = make_int4(0, 0, 0, 0);
+      if (live) {
+        half[i][0] = *(const u32 *)(res + r * 512 + ch[i]);
+        half[i][1] = *(const u32 *)(res + r * 512 + ch[i] + 8);
+        sum[i] =
+            *(const int4 *)(upd + r * 512 + (ch[i] & ~15) + (ch[i] & 7) * 2);
       }
     }
-#pragma unroll
-    for (int b = 1; b < 32; b <<= 1) {
-      m += shuffle(m, b);
-      v += shuffle(v, b);
-    }
-    if (lane == 0)
-      stat[wp] = make_float2(m, v);
   }
-  __syncthreads();
-  if (live) {
+  __device__ __forceinline__ void finish(u16 (*hs)[520], const u16 *,
+                                         const int *, u16 *keep, int *clear,
+                                         float eps, bool store, float2 *stat,
+                                         bool first = false) {
+    for (int i = threadIdx.x; i < 8 * 128; i += 256)
+      if ((i >> 7) >= ROWS || row0 + (i >> 7) >= rows)
+        *(int2 *)(hs[i >> 7] + (i & 127) * 4) = make_int2(0, 0);
+    float x[Q][4], m = 0.f, v = 0.f;
+    if (live) {
+#pragma unroll
+      for (int i = 0; i < Q; i++) {
+        int u[4] = {sum[i].x, sum[i].z, high_part(sum[i].x, sum[i].y),
+                    high_part(sum[i].z, sum[i].w)};
+#pragma unroll
+        for (int j = 0; j < 4; j++) {
+          u32 a = half[i][j >> 1], b = bv[i][j >> 1];
+          a = j & 1 ? a >> 16 : a & 0xffff;
+          b = j & 1 ? b >> 16 : b & 0xffff;
+          float y =
+              first ? h2f(a)
+                    : h2f(f2h(h2f(a) + h2f(f2h(u[j] * (1.f / FIX) + h2f(b)))));
+          x[i][j] = y;
+          m += y;
+          v += y * y;
+        }
+      }
+#pragma unroll
+      for (int b = 1; b < 32; b <<= 1) {
+        m += shuffle(m, b);
+        v += shuffle(v, b);
+      }
+      if (lane == 0)
+        stat[wp] = make_float2(m, v);
+    }
+    __syncthreads();
+    if (!live)
+      return;
     m = v = 0.f;
 #pragma unroll
     for (int i = 0; i < SP; i++) {
@@ -231,11 +295,21 @@ D void finish_norm_spread(u16 (*hs)[520], const u16 *res, const int *upd,
         *(int4 *)(clear + r * 512 + (ch[i] & ~15) + (ch[i] & 7) * 2) =
             make_int4(0, 0, 0, 0);
   }
-}
+};
+// NR rows share the warps of an MLP or head block
+template <int ROWS> struct NormFor {
+  using type = SpreadNorm<ROWS>;
+};
+template <> struct NormFor<8> {
+  using type = RowNorm;
+};
+using Norm = NormFor<NR>::type;
+
+#define WR (8 / RA)
+#if DEPENDENT
 // One head of RA rows. Keys and values go straight to shared memory, PA cached
 // tokens a row at a time; the first window is read before the wait. It finishes
 // the previous MLP block and projects q, k and v itself.
-#define WR (8 / RA)
 static_assert(PA % 64 == 0,
               "a warp fills and reads the window 64 tokens at a time");
 struct AttS {
@@ -289,7 +363,7 @@ attention(const u16 *res, const int *upd, const u16 *ub, const u16 *gain,
   launch_next();
   extern __shared__ __align__(16) char raw[];
   AttS &s = *(AttS *)raw;
-  const int row0 = blockIdx.y * RA, head = blockIdx.x, lane = threadIdx.x & 31,
+  const int row0 = blockIdx.x * RA, head = blockIdx.y, lane = threadIdx.x & 31,
             wp = threadIdx.x >> 5, g = lane >> 2, t = lane & 3,
             tid = threadIdx.x, base = head * 32 + t * 8;
   const int limit = rows < row0 + RA ? rows : row0 + RA, me = wp / WR,
@@ -342,23 +416,16 @@ attention(const u16 *res, const int *upd, const u16 *ub, const u16 *gain,
   __syncthreads();
   load_window(s, me, sub, count, ix, keys, vals, base);
 
-  finish_norm_spread<RA>(s.h, res, upd, ub, gain, shift, keep, clear, row0,
-                         limit, eps, head == 0, first, s.norm);
+  SpreadNorm<RA> norm(row0, limit);
+  norm.load_tables(ub, gain, shift);
+  wait_previous();
+  norm.load_state(res, upd);
+  norm.finish(s.h, res, upd, keep, clear, eps, head == 0, s.norm, first);
   cp_wait();
   __syncthreads();
   {
     float c[6][4];
-#pragma unroll
-    for (int j = 0; j < 6; j++)
-      c[j][0] = c[j][1] = c[j][2] = c[j][3] = 0.f;
-#pragma unroll
-    for (int k = 0; k < 4; k++) {
-      const u16 *hp = s.h[g] + (wp * 4 + k) * 16 + t * 2;
-      u32 b0 = *(const u32 *)hp, b1 = *(const u32 *)(hp + 8);
-#pragma unroll
-      for (int j = 0; j < 6; j++)
-        mma(c[j], a[j * 4 + k], b0, b1);
-    }
+    product<6, 4>(c, a, s.h[g] + wp * 64 + t * 2);
     if constexpr (RA == 1) {
       if (t == 0)
 #pragma unroll
@@ -520,17 +587,7 @@ attention(const u16 *res, const int *upd, const u16 *ub, const u16 *gain,
   }
   __syncthreads();
   float co[4][4];
-#pragma unroll
-  for (int j = 0; j < 4; j++)
-    co[j][0] = co[j][1] = co[j][2] = co[j][3] = 0.f;
-#pragma unroll
-  for (int k = 0; k < 2; k++) {
-    const u16 *hp = s.att[g] + k * 16 + t * 2;
-    u32 b0 = *(const u32 *)hp, b1 = *(const u32 *)(hp + 8);
-#pragma unroll
-    for (int j = 0; j < 4; j++)
-      mma(co[j], o[j * 2 + k], b0, b1);
-  }
+  product<4, 2>(co, o, s.att[g] + t * 2);
 #pragma unroll
   for (int n = 0; n < 2; n++) {
     int r = t * 2 + n;
@@ -541,62 +598,314 @@ attention(const u16 *res, const int *upd, const u16 *ub, const u16 *gain,
                  co[j][2 + n]);
   }
 }
+#else
+// One head of RA rows. Cached keys and values go straight to registers, 64
+// tokens a warp at a time and one step ahead, and the softmax runs along. It
+// needs a third of the shared memory of the windows below.
+struct AttS {
+  u16 h[8][520];
+  float red[8][96][RA];
+  __align__(16) u16 qh[RA][96];
+  float2 norm[8];
+  __align__(16) float acc[8][32];
+  float2 tot[8];
+  u16 att[8][40];
+};
+SHARED(attention, sizeof(AttS))
+// the slots of tokens p, p + 8, ...
+D void load_slots(int *at, const int *ix, int p, int limit) {
+#pragma unroll
+  for (int i = 0; i < 8; i++)
+    at[i] = p + i * 8 < limit ? ix[p + i * 8] : 0;
+}
+// 16 bytes of each of them, zero from token `count` on
+D void load_tokens(A4 *to, const int *at, const u16 *from, int p, int count) {
+#pragma unroll
+  for (int i = 0; i < 8; i++) {
+    A4 v = {0, 0, 0, 0};
+    if (p + i * 8 < count)
+      v = ldg(from + (i64)at[i] * 512);
+    to[i] = v;
+  }
+}
+extern "C" __global__ void
+attention(const u16 *res, const int *upd, const u16 *ub, const u16 *gain,
+          const u16 *shift, u16 *keep, int *clear, const u16 *w, const u16 *wb,
+          int first, float eps, int *sums, const u16 *wo, u16 *keys, u16 *vals,
+          const int *cached, int line, float scale, int rows, const char *ahead,
+          int ahead_bytes) {
+  extern __shared__ __align__(16) char raw[];
+  AttS &s = *(AttS *)raw;
+  const int row0 = blockIdx.x * RA, head = blockIdx.y, lane = threadIdx.x & 31,
+            wp = threadIdx.x >> 5, g = lane >> 2, t = lane & 3,
+            tid = threadIdx.x, base = head * 32 + t * 8;
+  const int limit = rows < row0 + RA ? rows : row0 + RA, me = wp / WR,
+            sub = wp % WR;
+  const int *ix = cached + (i64)(row0 + (me < limit - row0 ? me : 0)) * line;
+  int p0 = sub * 64 + g, at[8];
+  int2 of_row[RA];
+#pragma unroll
+  for (int r = 0; r < RA; r++)
+    of_row[r] = row0 + r < limit
+                    ? *(const int2 *)(cached + (i64)(row0 + r) * line)
+                    : make_int2(0, 0);
+  load_slots(at, ix + HEAD, p0, line - HEAD);
+  SpreadNorm<RA> norm(row0, limit);
+  norm.load_tables(ub, gain, shift);
+  norm.load_state(res, upd);
+  A4 a[24];
+  const A4 *wf = (const A4 *)w;
+#pragma unroll
+  for (int p = 0; p < 3; p++)
+#pragma unroll
+    for (int j = 0; j < 2; j++)
+#pragma unroll
+      for (int k = 0; k < 4; k++)
+        a[(p * 2 + j) * 4 + k] =
+            ldg(wf + (((p * 32 + head * 2 + j) * 32 + wp * 4 + k) * 32 + lane));
+  constexpr int BN = (96 * RA + 255) / 256;
+  float bias[BN];
+#pragma unroll
+  for (int n = 0; n < BN; n++) {
+    bias[n] = 0.f;
+    int u = tid + n * 256;
+    if (u < 96 * RA) {
+      int c = u / RA;
+      bias[n] = h2f(wb[(c >> 5) * 512 + head * 32 + (c & 31)]);
+    }
+  }
+  prefetch(ahead, ahead_bytes, blockIdx.x + gridDim.x * blockIdx.y,
+           gridDim.x * gridDim.y);
+  int past = 0, slot[RA];
+#pragma unroll
+  for (int r = 0; r < RA; r++) {
+    past = r == me ? of_row[r].x : past;
+    slot[r] = of_row[r].y;
+  }
+  A4 k[8], v[8];
+  load_tokens(k, at, keys + base, p0, past);
+  load_tokens(v, at, vals + base, p0, past);
+  norm.finish(s.h, res, upd, keep, clear, eps, head == 0, s.norm, first);
+  __syncthreads();
+  {
+    float c[6][4];
+    product<6, 4>(c, a, s.h[g] + wp * 64 + t * 2);
+    if constexpr (RA == 1) {
+      if (t == 0)
+#pragma unroll
+        for (int j = 0; j < 6; j++) {
+          s.red[wp][j * 16 + g][0] = c[j][0];
+          s.red[wp][j * 16 + g + 8][0] = c[j][2];
+        }
+    } else if (t * 2 < RA) {
+#pragma unroll
+      for (int j = 0; j < 6; j++) {
+        *(float2 *)&s.red[wp][j * 16 + g][t * 2] =
+            make_float2(c[j][0], c[j][1]);
+        *(float2 *)&s.red[wp][j * 16 + g + 8][t * 2] =
+            make_float2(c[j][2], c[j][3]);
+      }
+    }
+  }
+  A4 o[8];
+  const A4 *of = (const A4 *)wo;
+#pragma unroll
+  for (int j = 0; j < 4; j++)
+#pragma unroll
+    for (int i = 0; i < 2; i++)
+      o[j * 2 + i] = ldg(of + (((wp * 4 + j) * 32 + head * 2 + i) * 32 + lane));
+  if (p0 - g + WR * 64 < past)
+    load_slots(at, ix + HEAD, p0 + WR * 64, past);
+  __syncthreads();
+#pragma unroll
+  for (int n = 0; n < BN; n++) {
+    int u = tid + n * 256;
+    if (u < 96 * RA) {
+      int c = u / RA, r = u % RA;
+      float y = bias[n];
+#pragma unroll
+      for (int i = 0; i < 8; i++)
+        y += s.red[i][c][r];
+      u16 hv = (u16)f2h(y);
+      s.qh[r][c] = hv;
+      if (slot[r] && c >= 32)
+        (c < 64 ? keys : vals)[(i64)slot[r] * 512 + head * 32 + (c & 31)] = hv;
+    }
+  }
+  __syncthreads();
+  // Every column of the B fragment is the query, so each lane gets the scores
+  // of the tokens whose values it holds.
+  const A4 qf = *(A4 *)(s.qh[me] + t * 8);
+  float mx = -1e30f, tot = 0.f, acc[8];
+#pragma unroll
+  for (int i = 0; i < 8; i++)
+    acc[i] = 0.f;
+  if (sub == 0) {
+    float own = h2f(s.qh[me][lane]) * h2f(s.qh[me][32 + lane]);
+#pragma unroll
+    for (int b = 1; b < 32; b <<= 1)
+      own += shuffle(own, b);
+    mx = own * scale;
+    if (g == 0) {
+      tot = 1.f;
+      add8(acc, *(A4 *)(s.qh[me] + 64 + t * 8), 1.f);
+    }
+  }
+#pragma unroll 1
+  while (p0 - g < past) {
+    float c[4][4], e[8];
+    A4 now[8];
+#pragma unroll
+    for (int b = 0; b < 4; b++) {
+      A4 &x = k[b * 2], &y = k[b * 2 + 1], f0 = {x.x, y.x, x.y, y.y};
+      c[b][0] = c[b][1] = c[b][2] = c[b][3] = 0.f;
+      mma(c[b], f0, qf.x, qf.y);
+    }
+#pragma unroll
+    for (int b = 0; b < 4; b++) {
+      A4 &x = k[b * 2], &y = k[b * 2 + 1], f1 = {x.z, y.z, x.w, y.w};
+      mma(c[b], f1, qf.z, qf.w);
+    }
+    const int p = p0;
+    p0 += WR * 64;
+#pragma unroll
+    for (int i = 0; i < 8; i++)
+      now[i] = v[i];
+    if (p0 - g < past) {
+      load_tokens(k, at, keys + base, p0, past);
+      load_tokens(v, at, vals + base, p0, past);
+      if (p0 - g + WR * 64 < past)
+        load_slots(at, ix + HEAD, p0 + WR * 64, past);
+    }
+    float top = mx;
+#pragma unroll
+    for (int i = 0; i < 8; i++) {
+      e[i] = p + i * 8 < past ? c[i >> 1][(i & 1) * 2] * scale : -1e30f;
+      top = fmaxf(top, e[i]);
+    }
+#pragma unroll
+    for (int b = 4; b < 32; b <<= 1)
+      top = fmaxf(top, shuffle(top, b));
+    const float f = exp2_fast(mx - top);
+    mx = top;
+    tot *= f;
+#pragma unroll
+    for (int i = 0; i < 8; i++)
+      acc[i] *= f;
+#pragma unroll
+    for (int i = 0; i < 8; i++) {
+      const float y = exp2_fast(e[i] - mx);
+      tot += y;
+      add8(acc, now[i], y);
+    }
+  }
+#pragma unroll
+  for (int b = 4; b < 32; b <<= 1) {
+    tot += shuffle(tot, b);
+#pragma unroll
+    for (int i = 0; i < 8; i++)
+      acc[i] += shuffle(acc[i], b);
+  }
+  if (g == 0) {
+    float4 *d = (float4 *)(s.acc[wp] + t * 8);
+    d[0] = make_float4(acc[0], acc[1], acc[2], acc[3]);
+    d[1] = make_float4(acc[4], acc[5], acc[6], acc[7]);
+    if (t == 0)
+      s.tot[wp] = make_float2(tot, mx);
+  }
+  __syncthreads();
+  {
+    int d = tid & 31, r = tid >> 5;
+    float y = 0.f; // rows past RA stay zero for the 8-column fragment
+    if (r < RA && slot[r]) {
+      float z = 0.f, top = -1e30f;
+#pragma unroll
+      for (int i = 0; i < WR; i++)
+        top = fmaxf(top, s.tot[r * WR + i].y);
+#pragma unroll
+      for (int i = 0; i < WR; i++) {
+        const float2 q = s.tot[r * WR + i];
+        const float f = exp2_fast(q.y - top);
+        z += q.x * f;
+        y += s.acc[r * WR + i][d] * f;
+      }
+      y *= 1.f / z;
+    }
+    s.att[r][d] = (u16)f2h(y);
+  }
+  __syncthreads();
+  float co[4][4];
+  product<4, 2>(co, o, s.att[g] + t * 2);
+#pragma unroll
+  for (int n = 0; n < 2; n++) {
+    int r = t * 2 + n;
+    if (r < RA && row0 + r < limit)
+#pragma unroll
+      for (int j = 0; j < 4; j++)
+        add_pair(sums + (row0 + r) * 512, wp * 4 + j, g, co[j][n],
+                 co[j][2 + n]);
+  }
+}
+#endif
+
 // row strides of 16 bytes mod 128 keep the 8 rows of a B fragment in different
 // banks
 struct MlpS {
   u16 h[RT][520];
   float2 norm[8];
-  float red[8][NT][64][8];
-  u16 act[RT][72];
+  float red[8][NT][UT][8];
+  u16 act[RT][UT + 8];
 };
 SHARED(mlp, sizeof(MlpS))
+// UT units of the hidden layer for 8 * NT rows
 extern "C" __global__ void mlp(const u16 *res, const int *upd, const u16 *ub,
                                const u16 *gain, const u16 *shift, u16 *keep,
                                int *clear, int *sums, const u16 *wu,
                                const u16 *bu, const u16 *wd, int rows,
-                               float eps) {
+                               float eps, const char *ahead, int ahead_bytes) {
   launch_next();
-  extern __shared__ char raw[];
+  extern __shared__ __align__(16) char raw[];
   MlpS &s = *(MlpS *)raw;
-  const int u = blockIdx.x, row0 = blockIdx.y * RT, lane = threadIdx.x & 31,
+  constexpr int KT = UT / 16, SHARE = 256 / UT, RS = 8 / SHARE;
+  const int u = blockIdx.y, row0 = blockIdx.x * RT, lane = threadIdx.x & 31,
             wp = threadIdx.x >> 5, g = lane >> 2, t = lane & 3,
             tid = threadIdx.x;
-  A4 a[16], d[16];
+  Norm norm(row0, rows);
+  norm.load_tables(ub, gain, shift);
+#if !DEPENDENT
+  norm.load_state(res, upd);
+#endif
+  A4 a[KT * 4], d[4 * KT];
   const A4 *uf = (const A4 *)wu;
   const A4 *df = (const A4 *)wd;
 #pragma unroll
+  for (int j = 0; j < KT; j++)
+#pragma unroll
+    for (int k = 0; k < 4; k++)
+      a[j * 4 + k] = ldg(uf + (((u * KT + j) * 32 + wp * 4 + k) * 32 + lane));
+#pragma unroll
   for (int j = 0; j < 4; j++)
 #pragma unroll
-    for (int k = 0; k < 4; k++) {
-      a[j * 4 + k] = ldg(uf + (((u * 4 + j) * 32 + wp * 4 + k) * 32 + lane));
-      d[j * 4 + k] = ldg(df + (((wp * 4 + j) * 128 + u * 4 + k) * 32 + lane));
-    }
-  const int unit = tid >> 2;
-  float bias = h2f(bu[u * 64 + unit]);
-
-  if constexpr (NR < 8)
-    finish_norm_spread<NR>(s.h, res, upd, ub, gain, shift, keep, clear, row0,
-                           rows, eps, u == 0, false, s.norm);
-  else
-    finish_norm(s.h, res, upd, ub, gain, shift, keep, clear, row0, rows, eps,
-                u == 0);
+    for (int k = 0; k < KT; k++)
+      d[j * KT + k] = ldg(df + (((wp * 4 + j) * 128 + u * KT + k) * 32 + lane));
+  const int unit = tid / SHARE, mine = tid % SHARE * RS;
+  const float bias = h2f(bu[u * UT + unit]);
+#if !DEPENDENT
+  prefetch(ahead, ahead_bytes, blockIdx.x + gridDim.x * blockIdx.y,
+           gridDim.x * gridDim.y);
+#endif
+  wait_previous();
+#if DEPENDENT
+  norm.load_state(res, upd);
+#endif
+  norm.finish(s.h, res, upd, keep, clear, eps, u == 0, s.norm);
   __syncthreads();
 #pragma unroll
   for (int n = 0; n < NT; n++) {
-    float c[4][4];
+    float c[KT][4];
+    product<KT, 4>(c, a, s.h[n * 8 + g] + wp * 64 + t * 2);
 #pragma unroll
-    for (int j = 0; j < 4; j++)
-      c[j][0] = c[j][1] = c[j][2] = c[j][3] = 0.f;
-#pragma unroll
-    for (int k = 0; k < 4; k++) {
-      const u16 *hp = s.h[n * 8 + g] + (wp * 4 + k) * 16 + t * 2;
-      u32 b0 = *(const u32 *)hp, b1 = *(const u32 *)(hp + 8);
-#pragma unroll
-      for (int j = 0; j < 4; j++)
-        mma(c[j], a[j * 4 + k], b0, b1);
-    }
-#pragma unroll
-    for (int j = 0; j < 4; j++) {
+    for (int j = 0; j < KT; j++) {
       *(float2 *)&s.red[wp][n][j * 16 + g][t * 2] =
           make_float2(c[j][0], c[j][1]);
       *(float2 *)&s.red[wp][n][j * 16 + g + 8][t * 2] =
@@ -605,33 +914,20 @@ extern "C" __global__ void mlp(const u16 *res, const int *upd, const u16 *ub,
   }
   __syncthreads();
 #pragma unroll
-  for (int n = 0; n < NT; n++) { // 256 threads: 64 units x 4 row pairs
-    int rp = (tid & 3) * 2;
-    float v0 = bias, v1 = bias;
+  for (int n = 0; n < NT; n++)
 #pragma unroll
-    for (int i = 0; i < 8; i++) {
-      float2 z = *(float2 *)&s.red[i][n][unit][rp];
-      v0 += z.x;
-      v1 += z.y;
+    for (int r = 0; r < RS; r++) {
+      float v = bias;
+#pragma unroll
+      for (int i = 0; i < 8; i++)
+        v += s.red[i][n][unit][mine + r];
+      s.act[n * 8 + mine + r][unit] = (u16)f2h(fmaxf(v, 0.f));
     }
-    s.act[n * 8 + rp][unit] = (u16)f2h(fmaxf(v0, 0.f));
-    s.act[n * 8 + rp + 1][unit] = (u16)f2h(fmaxf(v1, 0.f));
-  }
   __syncthreads();
 #pragma unroll
   for (int n = 0; n < NT; n++) {
     float c[4][4];
-#pragma unroll
-    for (int j = 0; j < 4; j++)
-      c[j][0] = c[j][1] = c[j][2] = c[j][3] = 0.f;
-#pragma unroll
-    for (int k = 0; k < 4; k++) {
-      const u16 *hp = s.act[n * 8 + g] + k * 16 + t * 2;
-      u32 b0 = *(const u32 *)hp, b1 = *(const u32 *)(hp + 8);
-#pragma unroll
-      for (int j = 0; j < 4; j++)
-        mma(c[j], d[j * 4 + k], b0, b1);
-    }
+    product<4, KT>(c, d, s.act[n * 8 + g] + t * 2);
     int r = row0 + n * 8 + t * 2;
 #pragma unroll
     for (int j = 0; j < 4; j++) {
@@ -657,10 +953,15 @@ extern "C" __global__ void head(const u16 *res, const int *upd, const u16 *ub,
   launch_next();
   extern __shared__ __align__(16) char raw[];
   HeadS &s = *(HeadS *)raw;
-  const int u = blockIdx.x, row0 = blockIdx.y * RT, lane = threadIdx.x & 31,
+  const int u = blockIdx.y, row0 = blockIdx.x * RT, lane = threadIdx.x & 31,
             wp = threadIdx.x >> 5, g = lane >> 2, t = lane & 3,
             tid = threadIdx.x, tiles = (outputs + 15) / 16;
   const int unit = tid & 127, rp0 = (tid >> 7) * 4, col = u * 128 + unit;
+  Norm norm(row0, rows);
+  norm.load_tables(ub, gain, shift);
+#if !DEPENDENT
+  norm.load_state(res, upd);
+#endif
   A4 a[32];
   const A4 *wf = (const A4 *)w;
   const A4 zero = {0, 0, 0, 0};
@@ -672,27 +973,16 @@ extern "C" __global__ void head(const u16 *res, const int *upd, const u16 *ub,
       if (u * 8 + j < tiles)
         a[j * 4 + k] = ldg(wf + (((u * 8 + j) * 32 + wp * 4 + k) * 32 + lane));
     }
-  if constexpr (NR < 8)
-    finish_norm_spread<NR>(s.h, res, upd, ub, gain, shift, 0, clear, row0, rows,
-                           eps, u == 0, false, s.norm);
-  else
-    finish_norm(s.h, res, upd, ub, gain, shift, 0, clear, row0, rows, eps,
-                u == 0);
+  wait_previous();
+#if DEPENDENT
+  norm.load_state(res, upd);
+#endif
+  norm.finish(s.h, res, upd, 0, clear, eps, u == 0, s.norm);
   __syncthreads();
 #pragma unroll
   for (int n = 0; n < NT; n++) {
     float c[8][4];
-#pragma unroll
-    for (int j = 0; j < 8; j++)
-      c[j][0] = c[j][1] = c[j][2] = c[j][3] = 0.f;
-#pragma unroll
-    for (int k = 0; k < 4; k++) {
-      const u16 *hp = s.h[n * 8 + g] + (wp * 4 + k) * 16 + t * 2;
-      u32 b0 = *(const u32 *)hp, b1 = *(const u32 *)(hp + 8);
-#pragma unroll
-      for (int j = 0; j < 8; j++)
-        mma(c[j], a[j * 4 + k], b0, b1);
-    }
+    product<8, 4>(c, a, s.h[n * 8 + g] + wp * 64 + t * 2);
 #pragma unroll
     for (int j = 0; j < 8; j++) {
       *(float2 *)&s.red[wp][n][j * 16 + g][t * 2] =

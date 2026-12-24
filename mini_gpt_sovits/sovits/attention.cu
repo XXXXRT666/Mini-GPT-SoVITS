@@ -1,7 +1,7 @@
 // Attention of MQ = 32 queries of one head over every key of a row, FP16 [rows,
-// frames, pitch] tensors, one dependent launch. DIM channels a head, KEYS the
-// longest memory, REL adds the learned relative keys and values of offsets
-// -4..4.
+// frames, pitch] tensors, one dependent launch. DIM channels a head, REL adds
+// the learned relative keys and values of offsets -4..4. Shared memory holds
+// KEYS keys at a time, a multiple of 16; a longer memory takes several turns.
 #ifdef DIM
 #define MQ 32
 #define LOWEST -1e30f
@@ -15,8 +15,9 @@ struct S {
   __align__(16) u16 prob[MQ][KEYS];
   __align__(16) u16 rel_v[16][DIM];
   float rel[MQ][16];
+  float near[MQ][9]; // the weights of offsets -4..4
   float top[8][MQ];
-  float inverse[MQ];
+  float decay[MQ], inverse[MQ];
 };
 SHARED(attention, sizeof(S))
 // eight rows of [row, channel] as the second operand; the channel order inside
@@ -47,22 +48,12 @@ attention(const u16 *query, const u16 *key, const u16 *value, const u16 *rel_k,
   }
   wait_previous();
   const int nq = min(queries, query_lengths[row]),
-            nk = min(keys, key_lengths[row]), padded = (nk + 15) / 16 * 16;
+            nk = min(keys, key_lengths[row]);
   if (f0 >= nq)
     return;
   const u16 *q = query + ((i64)row * queries + f0) * query_pitch + head * DIM,
             *k = key + (i64)row * keys * memory_pitch + head * DIM,
             *v = value + (i64)row * keys * memory_pitch + head * DIM;
-#pragma unroll 4
-  for (int i = threadIdx.x; i < padded * N8; i += 256) {
-    A4 *to = (A4 *)(s.v[i / N8] + (i % N8) * 8);
-    if (i < nk * N8)
-      cp16(to, v + (i64)(i / N8) * memory_pitch + (i % N8) * 8);
-    else {
-      const A4 zero = {0, 0, 0, 0};
-      *to = zero;
-    }
-  }
   A4 a[2][UNITS];
 #pragma unroll
   for (int m = 0; m < 2; m++)
@@ -97,119 +88,160 @@ attention(const u16 *query, const u16 *key, const u16 *value, const u16 *rel_k,
     __syncthreads();
   }
 
-  constexpr int UL = 3;
-  float top[2][2] = {{LOWEST, LOWEST}, {LOWEST, LOWEST}};
+  constexpr int UL = 3, NT = N8 / 4;
+  const int m16 = wp >> 2, n0 = (wp & 3) * NT;
+  float sums[NT][4], peak[4], total[4], near[4] = {0.f, 0.f, 0.f, 0.f};
+#pragma unroll
+  for (int n = 0; n < NT; n++)
+    sums[n][0] = sums[n][1] = sums[n][2] = sums[n][3] = 0.f;
+#pragma unroll
+  for (int r = 0; r < 4; r++)
+    peak[r] = LOWEST, total[r] = 0.f;
+    // The weights stay unnormalized, exp(score - peak) <= 1 with the highest
+    // score so far. When a turn raises it, what the turns before summed decays.
+    // The totals divide the output at the end.
 #pragma unroll 1
-  for (int t = wp; t * 8 < nk; t += 8 * UL) {
-    uint2 b[UL][UNITS];
-#pragma unroll
-    for (int i = 0; i < UL; i++) {
-      const int k0 = (t + i * 8) * 8;
-#pragma unroll
-      for (int u = 0; u < UNITS; u++)
-        if (k0 + g < nk)
-          b[i][u] = *(const uint2 *)(k + (i64)(k0 + g) * memory_pitch + u * 16 +
-                                     j * 4);
-        else
-          b[i][u].x = b[i][u].y = 0;
+  for (int start = 0; start < nk; start += KEYS) {
+    const int held = min(KEYS, nk - start), padded = (held + 15) / 16 * 16;
+    if (start)
+      __syncthreads();
+#pragma unroll 4
+    for (int i = threadIdx.x; i < padded * N8; i += 256) {
+      A4 *to = (A4 *)(s.v[i / N8] + (i % N8) * 8);
+      if (i < held * N8)
+        cp16(to, v + (i64)(start + i / N8) * memory_pitch + (i % N8) * 8);
+      else {
+        const A4 zero = {0, 0, 0, 0};
+        *to = zero;
+      }
     }
+    float top[2][2] = {{LOWEST, LOWEST}, {LOWEST, LOWEST}};
+#pragma unroll 1
+    for (int t = wp; t * 8 < held; t += 8 * UL) {
+      uint2 b[UL][UNITS];
 #pragma unroll
-    for (int i = 0; i < UL; i++) {
-      const int k0 = (t + i * 8) * 8;
-      if (k0 >= nk)
-        break;
-#pragma unroll
-      for (int m = 0; m < 2; m++) {
-        float c[4] = {0.f, 0.f, 0.f, 0.f};
+      for (int i = 0; i < UL; i++) {
+        const int k0 = (t + i * 8) * 8;
 #pragma unroll
         for (int u = 0; u < UNITS; u++)
-          mma(c, a[m][u], b[i][u].x, b[i][u].y);
+          if (k0 + g < held)
+            b[i][u] =
+                *(const uint2 *)(k + (i64)(start + k0 + g) * memory_pitch +
+                                 u * 16 + j * 4);
+          else
+            b[i][u].x = b[i][u].y = 0;
+      }
 #pragma unroll
-        for (int e = 0; e < 4; e++) {
-          const int r = m * 16 + g + (e >> 1) * 8, kk = k0 + j * 2 + (e & 1),
-                    d = kk - (f0 + r) + 4;
-          if (REL && d >= 0 && d < 9)
-            c[e] += s.rel[r][d];
-          const float x = c[e] * scale;
-          if (kk < nk) {
-            s.score[r][kk] = x;
-            top[m][e >> 1] = fmaxf(top[m][e >> 1], x);
+      for (int i = 0; i < UL; i++) {
+        const int k0 = (t + i * 8) * 8;
+        if (k0 >= held)
+          break;
+#pragma unroll
+        for (int m = 0; m < 2; m++) {
+          float c[4] = {0.f, 0.f, 0.f, 0.f};
+#pragma unroll
+          for (int u = 0; u < UNITS; u++)
+            mma(c, a[m][u], b[i][u].x, b[i][u].y);
+#pragma unroll
+          for (int e = 0; e < 4; e++) {
+            const int r = m * 16 + g + (e >> 1) * 8, kk = k0 + j * 2 + (e & 1),
+                      d = start + kk - (f0 + r) + 4;
+            if (REL && d >= 0 && d < 9)
+              c[e] += s.rel[r][d];
+            const float x = c[e] * scale;
+            if (kk < held) {
+              s.score[r][kk] = x;
+              top[m][e >> 1] = fmaxf(top[m][e >> 1], x);
+            }
           }
         }
       }
     }
-  }
 #pragma unroll
-  for (int e = 0; e < 4; e++) {
-    float x = top[e >> 1][e & 1];
-    x = fmaxf(x, shuffle(x, 1));
-    x = fmaxf(x, shuffle(x, 2));
-    if (j == 0)
-      s.top[wp][(e >> 1) * 16 + (e & 1) * 8 + g] = x;
-  }
-  cp_wait();
-  __syncthreads();
-  // the weights stay unnormalized, exp(score - top) <= 1; the sums divide the
-  // output at the end
-  float peak[4], total[4] = {0.f, 0.f, 0.f, 0.f};
-#pragma unroll
-  for (int r = 0; r < 4; r++) {
-    peak[r] = lane < 8 ? s.top[lane][r * 8 + wp] : LOWEST;
-#pragma unroll
-    for (int b = 1; b < 32; b <<= 1)
-      peak[r] = fmaxf(peak[r], shuffle(peak[r], b));
-  }
-#pragma unroll 2
-  for (int i = lane; i < padded; i += 32) {
-    float e[4];
-#pragma unroll
-    for (int r = 0; r < 4; r++)
-      e[r] = i < nk ? exp_fast(s.score[r * 8 + wp][i] - peak[r]) : 0.f;
+    for (int e = 0; e < 4; e++) {
+      float x = top[e >> 1][e & 1];
+      x = fmaxf(x, shuffle(x, 1));
+      x = fmaxf(x, shuffle(x, 2));
+      if (j == 0)
+        s.top[wp][(e >> 1) * 16 + (e & 1) * 8 + g] = x;
+    }
+    cp_wait();
+    __syncthreads();
+    float part[4];
 #pragma unroll
     for (int r = 0; r < 4; r++) {
-      total[r] += e[r];
-      s.prob[r * 8 + wp][i] = f2h(e[r]);
+      float x = lane < 8 ? s.top[lane][r * 8 + wp] : LOWEST;
+#pragma unroll
+      for (int b = 1; b < 32; b <<= 1)
+        x = fmaxf(x, shuffle(x, b));
+      x = fmaxf(x, peak[r]);
+      const float decay = start ? exp_fast(peak[r] - x) : 0.f;
+      peak[r] = x;
+      total[r] *= decay, near[r] *= decay, part[r] = 0.f;
+      if (lane == r)
+        s.decay[r * 8 + wp] = decay;
+    }
+#pragma unroll 2
+    for (int i = lane; i < padded; i += 32) {
+#pragma unroll
+      for (int r = 0; r < 4; r++) {
+        const float e =
+            i < held ? exp_fast(s.score[r * 8 + wp][i] - peak[r]) : 0.f;
+        part[r] += e;
+        s.prob[r * 8 + wp][i] = f2h(e);
+      }
+    }
+#pragma unroll
+    for (int r = 0; r < 4; r++) {
+#pragma unroll
+      for (int b = 1; b < 32; b <<= 1)
+        part[r] += shuffle(part[r], b);
+      total[r] += part[r];
+      const int at = f0 + r * 8 + wp + lane - 4 - start;
+      if (REL && lane < 9 && at >= 0 && at < held)
+        near[r] = h2f(s.prob[r * 8 + wp][at]);
+    }
+    __syncthreads();
+
+    const float decay = s.decay[m16 * 16 + g],
+                decay8 = s.decay[m16 * 16 + g + 8];
+#pragma unroll
+    for (int n = 0; n < NT; n++) {
+      sums[n][0] *= decay, sums[n][1] *= decay;
+      sums[n][2] *= decay8, sums[n][3] *= decay8;
+    }
+#pragma unroll 2
+    for (int k0 = 0; k0 < held; k0 += 16) {
+      const u32 *p = (const u32 *)(s.prob[m16 * 16 + g] + k0 + j * 2),
+                *p8 = (const u32 *)(s.prob[m16 * 16 + g + 8] + k0 + j * 2);
+      const A4 w = {p[0], p8[0], p[4], p8[4]};
+#pragma unroll
+      for (int n = 0; n < NT; n++) {
+        u32 b0, b1;
+        const void *from = s.v[k0 + (lane & 15)] + (n0 + n) * 8;
+        asm volatile(
+            "ldmatrix.sync.aligned.m8n8.x2.trans.shared.b16 {%0,%1}, [%2];"
+            : "=r"(b0), "=r"(b1)
+            : "r"((u32)__cvta_generic_to_shared(from)));
+        mma(sums[n], w, b0, b1);
+      }
     }
   }
 #pragma unroll
-  for (int b = 1; b < 32; b <<= 1)
-#pragma unroll
-    for (int r = 0; r < 4; r++)
-      total[r] += shuffle(total[r], b);
-  if (lane < 4)
-    s.inverse[lane * 8 + wp] = __fdiv_rn(1.f, total[lane & 3]);
-  __syncthreads();
-
-  constexpr int NT = N8 / 4;
-  const int m = wp >> 2, n0 = (wp & 3) * NT;
-  float c[NT][4];
-#pragma unroll
-  for (int n = 0; n < NT; n++)
-    c[n][0] = c[n][1] = c[n][2] = c[n][3] = 0.f;
-#pragma unroll 2
-  for (int k0 = 0; k0 < nk; k0 += 16) {
-    const u32 *p = (const u32 *)(s.prob[m * 16 + g] + k0 + j * 2),
-              *p8 = (const u32 *)(s.prob[m * 16 + g + 8] + k0 + j * 2);
-    const A4 w = {p[0], p8[0], p[4], p8[4]};
-#pragma unroll
-    for (int n = 0; n < NT; n++) {
-      u32 b0, b1;
-      const void *from = s.v[k0 + (lane & 15)] + (n0 + n) * 8;
-      asm volatile(
-          "ldmatrix.sync.aligned.m8n8.x2.trans.shared.b16 {%0,%1}, [%2];"
-          : "=r"(b0), "=r"(b1)
-          : "r"((u32)__cvta_generic_to_shared(from)));
-      mma(c[n], w, b0, b1);
-    }
+  for (int r = 0; r < 4; r++) {
+    if (lane == r)
+      s.inverse[r * 8 + wp] = __fdiv_rn(1.f, total[r]);
+    if (REL && lane < 9)
+      s.near[r * 8 + wp][lane] = near[r];
   }
   __syncthreads();
 #pragma unroll
   for (int n = 0; n < NT; n++) {
-    float *p = s.sum[m * 16 + g] + (n0 + n) * 8 + j * 2;
-    p[0] = c[n][0];
-    p[1] = c[n][1];
-    p[8 * DIM] = c[n][2];
-    p[8 * DIM + 1] = c[n][3];
+    float *p = s.sum[m16 * 16 + g] + (n0 + n) * 8 + j * 2;
+    p[0] = sums[n][0];
+    p[1] = sums[n][1];
+    p[8 * DIM] = sums[n][2];
+    p[8 * DIM + 1] = sums[n][3];
   }
   __syncthreads();
   for (int i = threadIdx.x; i < MQ * N8; i += 256) {
@@ -223,13 +255,10 @@ attention(const u16 *query, const u16 *key, const u16 *value, const u16 *rel_k,
     if (REL)
 #pragma unroll
       for (int d = 0; d < 9; d++) {
-        const int kk = f0 + r + d - 4;
-        if (kk >= 0 && kk < nk) {
-          const float p = h2f(s.prob[r][kk]);
+        const float p = s.near[r][d];
 #pragma unroll
-          for (int e = 0; e < 8; e++)
-            y[e] += p * h2f(s.rel_v[d][n * 8 + e]);
-        }
+        for (int e = 0; e < 8; e++)
+          y[e] += p * h2f(s.rel_v[d][n * 8 + e]);
       }
     const float inverse = s.inverse[r];
 #pragma unroll

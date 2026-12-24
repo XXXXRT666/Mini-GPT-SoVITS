@@ -33,7 +33,7 @@ from mini_gpt_sovits.sovits.text_encoder import (
     speed_adjusted_lengths,
 )
 from mini_gpt_sovits.utils.channels_last_conv import is_channels_last_conv_device
-from mini_gpt_sovits.utils.cuda_kernels import supports_dependent_kernels
+from mini_gpt_sovits.utils.cuda_kernels import supports_cuda_kernels
 from mini_gpt_sovits.utils.lru_cache import TensorLruCache
 
 
@@ -247,7 +247,7 @@ class SoVITSSynthesizer(SemanticCodec):
         most_phones = prior_phone_capacity(PRIOR_FRAME_CAPACITIES[-1])
         chain = (
             PriorChain(self, frames=PRIOR_FRAME_CAPACITIES[-1], phones=most_phones)
-            if supports_dependent_kernels(device)
+            if supports_cuda_kernels(device)
             else None
         )
         # note (XXXXRT666): the largest graph comes first so that the others reuse its blocks in the shared pool.

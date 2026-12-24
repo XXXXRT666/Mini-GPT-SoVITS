@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""CUDA C++ kernels (.cu), compiled ahead of time into cubin/ and launched on the current stream with programmatic dependent launch."""
+"""CUDA C++ kernels (.cu), compiled ahead of time into cubin/ and launched on the current stream, with programmatic dependent launch where the GPU has it."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import functools
 import hashlib
 import os
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import torch
@@ -17,9 +18,32 @@ from mini_gpt_sovits.platform import current_platform
 
 MAX_DYNAMIC_SHARED_BYTES = 8  # CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES
 PROGRAMMATIC_STREAM_SERIALIZATION = 6  # CU_LAUNCH_ATTRIBUTE_PROGRAMMATIC_STREAM_SERIALIZATION
-HOPPER = (9, 0)
+DRIVER = "nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1"
 PACKAGE = Path(__file__).parents[1]
 NULL = ctypes.c_void_p(0)
+SHARED_SOURCES = {name: ("sovits/strips.cu",) for name in ("sovits/conv.cu", "sovits/resblock.cu")}
+
+
+@dataclass(frozen=True)
+class Target:
+    """What one build of the kernels may use."""
+
+    architecture: str
+    """The oldest GPU it runs on; the later ones of the same major version run it too."""
+    dependent: bool
+    """Programmatic dependent launch."""
+    wgmma: bool
+    """Asynchronous matrix multiplies and the TMA copies that feed them."""
+    large_shared: bool
+    """More than 200 KB of shared memory for a block instead of about 100."""
+
+
+# note (XXXXRT666): by the major compute capability: Ampere and Ada (30 and 40 series), Hopper, Blackwell (50 series)
+TARGETS = {
+    8: Target("sm_80", dependent=False, wgmma=False, large_shared=False),
+    9: Target("sm_90a", dependent=True, wgmma=True, large_shared=True),
+    12: Target("sm_120", dependent=True, wgmma=False, large_shared=False),
+}
 
 
 class LaunchAttribute(ctypes.Structure):
@@ -39,23 +63,28 @@ class LaunchConfig(ctypes.Structure):
 
 @functools.cache
 def cuda_driver() -> ctypes.CDLL:
-    return ctypes.CDLL("libcuda.so.1")
+    return ctypes.CDLL(DRIVER)
 
 
 @functools.cache
 def launcher() -> ctypes.PyDLL:
     """The driver, called without giving up the GIL: a launch takes a few microseconds, but winning the GIL back from another busy thread can take milliseconds."""
-    return ctypes.PyDLL("libcuda.so.1")
+    return ctypes.PyDLL(DRIVER)
 
 
-def supports_dependent_kernels(device: torch.device) -> bool:
-    """The .cu kernels are written for and measured on Hopper (SM90) under Linux; every other GPU keeps the PyTorch and Triton paths. MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS=1 turns them off."""
+@functools.cache
+def kernel_target(device: torch.device | None = None) -> Target:
+    """The build that the device, by default the current one, runs."""
+    return TARGETS[torch.cuda.get_device_capability(device)[0]]
+
+
+def supports_cuda_kernels(device: torch.device) -> bool:
+    """Whether the .cu kernels run on this device; without them the PyTorch and Triton paths do the work. MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS=1 turns them off."""
     return (
         device.type == "cuda"
-        and sys.platform == "linux"
         and os.environ.get("MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS") != "1"
         and current_platform.has_triton()
-        and torch.cuda.get_device_capability(device) == HOPPER
+        and torch.cuda.get_device_capability(device)[0] in TARGETS
     )
 
 
@@ -84,10 +113,12 @@ def wgmma_source(channels: int) -> str:
 
 
 def module_source(file: str, wgmma: int) -> str:
-    """The translation unit of a .cu file: prelude.cu, the wgmma of that many channels if any, then the file."""
+    """The translation unit of a .cu file: prelude.cu, what it shares with others, the wgmma of that many channels if any, then the file."""
     # note (XXXXRT666): #line makes the compiler report positions in the file itself.
     parts = (
         read_source("utils/prelude.cu"),
+        f"#define WGMMA {int(wgmma > 0)}",
+        *map(read_source, SHARED_SOURCES.get(file, ())),
         wgmma_source(wgmma) if wgmma else "",
         f'#line 1 "{file}"',
         read_source(file),
@@ -95,27 +126,31 @@ def module_source(file: str, wgmma: int) -> str:
     return "\n".join(parts)
 
 
-def cubin_path(file: str, wgmma: int, defines: tuple[str, ...]) -> Path:
+def cubin_path(target: Target, file: str, wgmma: int, defines: tuple[str, ...]) -> Path:
     """Where a compiled variant lives. The name covers the source, so an edited .cu never runs an old cubin."""
-    digest = hashlib.sha256("\0".join((module_source(file, wgmma), *defines)).encode()).hexdigest()
-    return PACKAGE / "cubin" / f"{Path(file).stem}-{digest[:12]}.cubin"
+    parts = module_source(file, wgmma), target.architecture, str(int(target.dependent)), *defines
+    digest = hashlib.sha256("\0".join(parts).encode()).hexdigest()
+    return PACKAGE / "cubin" / f"{Path(file).stem}-{target.architecture}-{digest[:12]}.cubin"
+
+
+def load_cubin(path: Path) -> tuple[ctypes.c_void_p, bytes]:
+    """The cubin is returned to keep it alive: not every driver copies its name table."""
+    module, cubin = ctypes.c_void_p(), path.read_bytes()
+    check(cuda_driver().cuModuleLoadData(ctypes.byref(module), cubin), path.name)
+    return module, cubin
 
 
 @functools.cache
-def load_module(file: str, wgmma: int, defines: tuple[str, ...]) -> tuple[ctypes.c_void_p, bytes]:
-    """The cubin is returned to keep it alive: not every driver copies its name table."""
-    path = cubin_path(file, wgmma, defines)
+def load_module(target: Target, file: str, wgmma: int, defines: tuple[str, ...]) -> tuple[ctypes.c_void_p, bytes]:
+    path = cubin_path(target, file, wgmma, defines)
     if not path.exists():
-        variant = " ".join((file, str(wgmma), *defines))
+        variant = " ".join((target.architecture, file, str(wgmma), *defines))
         raise FileNotFoundError(
             f"{path.name} is missing; run python packaging/compile_kernels.py --add {variant}, "
             "or set MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS=1"
         )
     else:
-        cubin = path.read_bytes()
-    module = ctypes.c_void_p()
-    check(cuda_driver().cuModuleLoadData(ctypes.byref(module), cubin), path.name)
-    return module, cubin
+        return load_cubin(path)
 
 
 class Kernel:
@@ -124,7 +159,9 @@ class Kernel:
     def __init__(self, file: str, name: str, *defines: str, threads: int = 256, wgmma: int = 0) -> None:
         driver = cuda_driver()
         self.name, self.threads = name, threads
-        self.module, self.cubin = load_module(file, wgmma, defines)
+        target = kernel_target()
+        self.dependent = int(target.dependent)
+        self.module, self.cubin = load_module(target, file, wgmma, defines)
         self.function = ctypes.c_void_p()
         check(driver.cuModuleGetFunction(ctypes.byref(self.function), self.module, name.encode()), name)
         address, size, shared = ctypes.c_uint64(), ctypes.c_size_t(), ctypes.c_int()
@@ -157,6 +194,19 @@ class Kernel:
             self.shared_bytes,
             torch.cuda.current_stream().cuda_stream,
             ctypes.pointer(attribute),
-            1,
+            self.dependent,
         )
         check(launcher().cuLaunchKernelEx(ctypes.byref(config), self.function, pointers, None), self.name)
+
+
+def pack_fragments(weight: torch.Tensor) -> torch.Tensor:
+    """[M, K] FP16 to [M / 16, K / 16, 32, 8]: each lane reads its m16n8k16 fragment with one 16-byte load."""
+    outputs, inputs = weight.shape
+    weight = torch.nn.functional.pad(weight, (0, 0, 0, -outputs % 16))
+    tiles = weight.view(-1, 16, inputs // 16, 16).permute(0, 2, 1, 3).reshape(-1, inputs // 16, 256)
+    lane = torch.arange(32)
+    group, quad = lane >> 2, lane & 3
+    order = [
+        (group + row) * 16 + quad * 2 + column for start in (0, 8) for row in (0, 8) for column in (start, start + 1)
+    ]
+    return tiles[:, :, torch.stack(order, 1).flatten().to(weight.device)].view(-1, inputs // 16, 32, 8).contiguous()

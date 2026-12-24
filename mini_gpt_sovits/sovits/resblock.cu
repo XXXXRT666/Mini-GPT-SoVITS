@@ -1,9 +1,11 @@
 // One or more (dilated convolution, convolution, residual) pairs of a HiFi-GAN
-// residual block as one dependent launch, all C channels in one block. DILS
-// lists the dilation of every convolution. FG warpgroups cut a window of W
-// frames, MW tiles of 64 frames each. Every convolution computes W frames;
-// those whose inputs lay outside the window are wrong, and the window is wide
-// enough that they never reach the MB frames a block writes.
+// residual block as one launch, all C channels in one block. DILS lists the
+// dilation of every convolution. The block takes a window of W frames, which
+// its warps share as in conv.cu: FG warpgroups with MW tiles of 64 frames, or
+// WF * WO warps with MF tiles of 8 frames and MO tiles of 16 channels. Every
+// convolution computes W frames; those whose inputs lay outside the window are
+// wrong, and the window is wide enough that they never reach the MB frames a
+// block writes.
 constexpr int DIL[] = {DILS};
 constexpr int CONVS = sizeof(DIL) / sizeof(int);
 __host__ __device__ constexpr int halo(int i) { return (TAPS - 1) * DIL[i]; }
@@ -13,11 +15,14 @@ __host__ __device__ constexpr int widest(int i = 0) {
 __host__ __device__ constexpr int halos(int i) {
   return i == CONVS ? 0 : halo(i) + halos(i + 1);
 }
-constexpr int THREADS = FG * 128, W = FG * MW * 64, NW = C / 8, STRIPS = C / 8,
-              ROWS = W + widest(), MB = W - halos(1), LEFT = halos(0) / 2;
-constexpr int UNITS = ((TAPS * STRIPS + 1) / 2 + UN - 1) / UN * UN,
-              CHUNKS = UNITS / UN, ALL = CHUNKS * CONVS,
-              HELD = ALL < RING ? ALL : RING;
+#if WGMMA
+constexpr int THREADS = FG * 128, W = FG * MW * 64;
+#else
+constexpr int THREADS = WF * WO * 32, W = WF * MF * 8, TILES = WO * MO;
+#endif
+constexpr int STRIPS = C / 8, ROWS = W + widest(), MB = W - halos(1),
+              LEFT = halos(0) / 2;
+constexpr int UNITS = ((TAPS * STRIPS + 1) / 2 + UN - 1) / UN * UN;
 D u32 leak2(u32 v, float slope) {
   return f2h(leaky(h2f(v & 0xffff), slope)) | f2h(leaky(h2f(v >> 16), slope))
                                                   << 16;
@@ -27,19 +32,35 @@ D u32 leak2(u32 v, float slope) {
 // is read again.
 struct S {
   __align__(16) A4 x[1 + KEEP][STRIPS][ROWS];
-  __align__(16) A4 weight[RING][UN][2][C];
   __align__(16) u16 bias[CONVS][C];
+#if WGMMA
+  __align__(16) A4 weight[RING][UN][2][C];
   __align__(16) u64 arrived[RING];
+#endif
 };
 SHARED(resblock, sizeof(S))
+#if WGMMA
+constexpr int NW = C / 8, CHUNKS = UNITS / UN, ALL = CHUNKS * CONVS,
+              HELD = ALL < RING ? ALL : RING;
+typedef float Sums[MW][NW][4];
+// where a thread's share of the window lies
 struct Place {
   int lane, wp, fg;
+  __device__ __forceinline__ Place() {
+    lane = threadIdx.x & 31, wp = threadIdx.x >> 5, fg = threadIdx.x >> 7;
+  }
+};
+struct Weights { // in shared memory, see wgmma.cu
+  __device__ __forceinline__ Weights(S &s, const char *from) {
+    stage_first<HELD>(s, from);
+  }
+  __device__ __forceinline__ void drop(S &s) { await_first<HELD>(s); }
 };
 // the first of the two rows and the strip a thread holds of tile m, n
 D int row_of(const Place &p, int m) {
   return (p.fg * MW + m) * 64 + (p.wp & 3) * 16 + (p.lane >> 2);
 }
-D void start(float (*acc)[NW][4], S &s, const Place &p, int conv) {
+D void start(Sums &acc, S &s, const Place &p, int conv) {
 #pragma unroll
   for (int n = 0; n < NW; n++) {
     const u32 b = *(const u32 *)(s.bias[conv] + n * 8 + (p.lane & 3) * 2);
@@ -51,8 +72,8 @@ D void start(float (*acc)[NW][4], S &s, const Place &p, int conv) {
     }
   }
 }
-D void convolve(float (*acc)[NW][4], S &s, const Place &p, const A4 *input,
-                int dil, int conv, const char *weight) {
+D void convolve(Sums &acc, S &s, const Place &p, const A4 *input, int dil,
+                int conv, const char *weight, Weights &) {
   const A4 *base = input + p.fg * MW * 64;
   begin_wgmma();
 #pragma unroll 1
@@ -88,8 +109,8 @@ D void convolve(float (*acc)[NW][4], S &s, const Place &p, const A4 *input,
 }
 // rows of the sums, whose row 0 is frame `first`, to shared memory; frames
 // outside the sentence are zero
-D void keep(const float (*acc)[NW][4], A4 (*to)[ROWS], const Place &p,
-            int first, int valid, float slope) {
+D void keep(const Sums &acc, A4 (*to)[ROWS], const Place &p, int first,
+            int valid, float slope) {
 #pragma unroll
   for (int m = 0; m < MW; m++) {
     const int r = row_of(p, m);
@@ -105,8 +126,8 @@ D void keep(const float (*acc)[NW][4], A4 (*to)[ROWS], const Place &p,
       }
   }
 }
-D void add_input(float (*acc)[NW][4], const A4 (*from)[ROWS], const Place &p,
-                 int offset, float steep) {
+D void add_input(Sums &acc, const A4 (*from)[ROWS], const Place &p, int offset,
+                 float steep) {
 #pragma unroll
   for (int m = 0; m < MW; m++) {
     const int r = row_of(p, m) + offset;
@@ -125,15 +146,90 @@ D void settle() {
   publish_writes();
   __syncthreads();
 }
+#else
+typedef float Sums[MO][MF][4];
+struct Place {
+  int group, quad, tile, frame; // the first output tile and window row
+  __device__ __forceinline__ Place() {
+    const int wp = threadIdx.x >> 5;
+    group = threadIdx.x >> 2 & 7, quad = threadIdx.x & 3;
+    tile = wp % WO * MO, frame = wp / WO * MF * 8;
+  }
+};
+// Sum k of a tile belongs to this channel of the tile and frame of its 8.
+D int channel_of(const Place &p, int k) { return p.group + (k & 2) * 4; }
+D int frame_of(const Place &p, int k) { return p.quad * 2 + (k & 1); }
+struct Weights { // in registers
+  Fragments<UN, MO> next;
+  __device__ __forceinline__ Weights(S &, const char *from) {
+    next.load<TILES>((const A4 *)from, 0, Place().tile);
+  }
+  __device__ __forceinline__ void drop(S &) {}
+};
+D void start(Sums &acc, S &s, const Place &p, int conv) {
+#pragma unroll
+  for (int o = 0; o < MO; o++)
+#pragma unroll
+    for (int k = 0; k < 4; k++) {
+      const int c = (p.tile + o) * 16 + channel_of(p, k);
+      const float b = c < C ? h2f(s.bias[conv][c]) : 0.f;
+#pragma unroll
+      for (int f = 0; f < MF; f++)
+        acc[o][f][k] = b;
+    }
+}
+D void convolve(Sums &acc, S &, const Place &p, const A4 *input, int dil,
+                int conv, const char *weight, Weights &w) {
+  multiply<UNITS, TILES, STRIPS, TAPS, ROWS>(
+      acc, input + p.frame, (const A4 *)weight + (i64)conv * UNITS * TILES * 32,
+      p.tile, dil, w.next, conv + 1 < CONVS);
+  __syncthreads();
+}
+// rows of the sums, whose row 0 is frame `first`, to shared memory; frames
+// outside the sentence are zero
+D void keep(const Sums &acc, A4 (*to)[ROWS], const Place &p, int first,
+            int valid, float slope) {
+#pragma unroll
+  for (int f = 0; f < MF; f++)
+#pragma unroll
+    for (int k = 0; k < 4; k++) {
+      const int r = p.frame + f * 8 + frame_of(p, k);
+      const bool on = first + r >= 0 && first + r < valid;
+#pragma unroll
+      for (int o = 0; o < MO; o++) {
+        const int c = (p.tile + o) * 16 + channel_of(p, k);
+        if (c < C)
+          ((u16 *)&to[c >> 3][r])[c & 7] =
+              on ? f2h(leaky(acc[o][f][k], slope)) : 0;
+      }
+    }
+}
+D void add_input(Sums &acc, const A4 (*from)[ROWS], const Place &p, int offset,
+                 float steep) {
+#pragma unroll
+  for (int f = 0; f < MF; f++)
+#pragma unroll
+    for (int k = 0; k < 4; k++)
+#pragma unroll
+      for (int o = 0; o < MO; o++) {
+        const int c = (p.tile + o) * 16 + channel_of(p, k),
+                  r = p.frame + f * 8 + frame_of(p, k) + offset;
+        if (c < C)
+          acc[o][f][k] +=
+              leaky(h2f(((const u16 *)&from[c >> 3][r])[c & 7]), steep);
+      }
+}
+D void settle() { __syncthreads(); }
+#endif
 template <int I>
-D void pairs(float (*acc)[NW][4], S &s, const Place &p, int first, int valid,
-             float slope, const char *weight) {
+D void pairs(Sums &acc, S &s, const Place &p, int first, int valid, float slope,
+             const char *weight, Weights &w) {
   constexpr int A = halo(I) / 2, B = halo(I + 1) / 2;
-  convolve(acc, s, p, s.x[0][0], DIL[I], I, weight);
+  convolve(acc, s, p, s.x[0][0], DIL[I], I, weight, w);
   keep(acc, s.x[KEEP], p, first + A, valid, slope);
   settle();
   start(acc, s, p, I + 1);
-  convolve(acc, s, p, s.x[KEEP][0], DIL[I + 1], I + 1, weight);
+  convolve(acc, s, p, s.x[KEEP][0], DIL[I + 1], I + 1, weight, w);
   if (KEEP) {
     add_input(acc, s.x[0], p, A + B, 1.f / slope);
     __syncthreads();
@@ -142,7 +238,7 @@ D void pairs(float (*acc)[NW][4], S &s, const Place &p, int first, int valid,
     keep(acc, s.x[0], p, first + A + B, valid, slope);
     settle();
     start(acc, s, p, I + 2);
-    pairs<I + 2>(acc, s, p, first + A + B, valid, slope, weight);
+    pairs<I + 2>(acc, s, p, first + A + B, valid, slope, weight, w);
   }
 }
 extern "C" __global__ void resblock(const u16 *x, u16 *out, const char *weight,
@@ -151,16 +247,16 @@ extern "C" __global__ void resblock(const u16 *x, u16 *out, const char *weight,
   launch_next();
   extern __shared__ __align__(16) char raw[];
   S &s = *(S *)raw;
-  const int wg = threadIdx.x >> 7, row = blockIdx.y, f0 = blockIdx.x * MB;
-  const Place p = {(int)threadIdx.x & 31, (int)(threadIdx.x >> 5), wg};
-  stage_first<HELD>(s, weight);
+  const int row = blockIdx.y, f0 = blockIdx.x * MB;
+  const Place p;
+  Weights w(s, weight);
   for (int i = threadIdx.x; i < CONVS * STRIPS; i += THREADS)
     ((A4 *)s.bias)[i] = ldg((const A4 *)bias + i);
   wait_previous();
   const int valid = min(frames, lengths[row] * rate);
   const u16 *from = x + (i64)row * frames * C;
   if (f0 >= valid) {
-    await_first<HELD>(s);
+    w.drop(s);
     return;
   }
   constexpr int PIECES = (W + halo(0)) * STRIPS, UL = 8;
@@ -190,9 +286,9 @@ extern "C" __global__ void resblock(const u16 *x, u16 *out, const char *weight,
   }
 
   settle();
-  float acc[MW][NW][4];
+  Sums acc;
   start(acc, s, p, 0);
-  pairs<0>(acc, s, p, f0 - LEFT, valid, slope, weight);
+  pairs<0>(acc, s, p, f0 - LEFT, valid, slope, weight, w);
   keep(acc, s.x[KEEP], p, f0, valid, 1.f);
   __syncthreads();
   u16 *to = out + ((i64)row * frames + f0) * C;

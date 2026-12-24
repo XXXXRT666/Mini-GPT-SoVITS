@@ -10,13 +10,19 @@ typedef unsigned long long u64;
 #define SHARED(name, bytes)                                                    \
   extern "C" __constant__ const int name##_shared = bytes;
 
-// Programmatic dependent launch. A kernel starts the next one at once, reads
-// what no running kernel writes (weights, tables), and waits before it touches
-// anything else.
+// Programmatic dependent launch, on targets that have it (DEPENDENT). A kernel
+// starts the next one at once, reads what no running kernel writes (weights,
+// tables), and waits before it touches anything else.
 D void launch_next() {
+#if DEPENDENT
   asm volatile("griddepcontrol.launch_dependents;" ::: "memory");
+#endif
 }
-D void wait_previous() { asm volatile("griddepcontrol.wait;" ::: "memory"); }
+D void wait_previous() {
+#if DEPENDENT
+  asm volatile("griddepcontrol.wait;" ::: "memory");
+#endif
+}
 
 struct __align__(16) A4 { u32 x, y, z, w; };
 D A4 ldg(const void *p) {
@@ -80,4 +86,16 @@ D void mma(float *c, const A4 &a, u32 b0, u32 b1) {
                "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
                : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
                : "r"(a.x), "r"(a.y), "r"(a.z), "r"(a.w), "r"(b0), "r"(b1));
+}
+// The same product summed in FP16, which GeForce GPUs do twice as fast. Two
+// neighbouring sums share a register.
+D void mma16(u32 *c, const A4 &a, u32 b0, u32 b1) {
+  asm volatile("mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 "
+               "{%0,%1}, {%2,%3,%4,%5}, {%6,%7}, {%0,%1};"
+               : "+r"(c[0]), "+r"(c[1])
+               : "r"(a.x), "r"(a.y), "r"(a.z), "r"(a.w), "r"(b0), "r"(b1));
+}
+D void add_half(float *sums, const u32 *c) {
+  sums[0] += h2f(c[0] & 0xffff), sums[1] += h2f(c[0] >> 16);
+  sums[2] += h2f(c[1] & 0xffff), sums[3] += h2f(c[1] >> 16);
 }

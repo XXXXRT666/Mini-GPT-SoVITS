@@ -26,7 +26,7 @@ from mini_gpt_sovits.utils.channels_last_conv import (
     channels_last_conv_transpose1d,
     channels_last_weight,
 )
-from mini_gpt_sovits.utils.cuda_kernels import supports_dependent_kernels
+from mini_gpt_sovits.utils.cuda_kernels import supports_cuda_kernels
 
 
 FLOW_COUNT = 4
@@ -350,7 +350,7 @@ class Generator(nn.Module):
         stream = torch.cuda.Stream(device=weight.device)
         pool = torch.cuda.graph_pool_handle()
         stream.wait_stream(torch.cuda.current_stream(weight.device))
-        if WaveformChain.supports(self) and supports_dependent_kernels(weight.device):
+        if WaveformChain.supports(self) and supports_cuda_kernels(weight.device):
             self.waveform_chain = WaveformChain(
                 self, slope=GENERATOR_LEAKY_SLOPE, final_slope=GENERATOR_FINAL_LEAKY_SLOPE
             )
