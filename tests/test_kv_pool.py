@@ -23,15 +23,17 @@ def test_slots_skip_padding_and_round_trip() -> None:
     slots = pool.allocate(4)
     assert PADDING_SLOT not in slots.tolist()
     assert pool.available == 6
-    pool.req_to_token[1, :4] = slots.to(torch.int32)
-    pool.free_row(1, 4)
+    others = pool.allocate(6)
+    assert sorted([*slots.tolist(), *others.tolist()]) == list(range(1, 11))
+    pool.free(slots)
+    pool.free(others)
     assert pool.available == 10
-    assert sorted(pool.free_slots.tolist()) == list(range(1, 11))
+    assert sorted(pool.allocate(10).tolist()) == list(range(1, 11))
 
 
 def test_write_stores_in_the_pool_dtype() -> None:
     pool = make_pool()
-    slots = pool.allocate(2)
+    slots = torch.from_numpy(pool.allocate(2)).long()
     key = torch.randn(2, 2, 4)
     pool.write(1, slots, key, key * 2)
     assert pool.get_key_buffer(1).dtype == torch.float16

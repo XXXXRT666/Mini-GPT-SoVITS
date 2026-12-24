@@ -13,6 +13,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+import numpy as np
 import torch
 
 from mini_gpt_sovits.hf_config import GPTSoVITSConfig
@@ -20,10 +21,12 @@ from mini_gpt_sovits.platform import current_platform
 from mini_gpt_sovits.t2s.decode_kernels import DECODE_BURST_STEPS
 from mini_gpt_sovits.t2s.kv_pool import KVPool
 from mini_gpt_sovits.t2s.model import GPTSoVITSTextToSemanticModel
+from mini_gpt_sovits.t2s.row_graphs import BURST_STEPS, HostRound, RowGraphs
 from mini_gpt_sovits.t2s.runner import (
     PrefillRow,
     TextToSemanticRunner,
     TextToSemanticState,
+    host_values_on_device,
 )
 
 
@@ -43,7 +46,7 @@ HOST_BUFFER_COUNT = 4
 
 @dataclass(eq=False, kw_only=True)
 class SentenceJob:
-    """One sentence row. group is shared by the sentences of one request; holdable marks an independent single-sentence WAV request."""
+    """One sentence row. slots are the KV slots it was given, prompt first; group is shared by the sentences of one request; holdable marks an independent single-sentence WAV request."""
 
     state: TextToSemanticState
     max_new_tokens: int
@@ -54,6 +57,7 @@ class SentenceJob:
     pool_row: int = -1
     kv_length: int = 0
     launched_tokens: int = 0
+    slots: list[np.ndarray] = field(default_factory=list)
     outputs: list[int] = field(default_factory=list)
     done: bool = False
     aborted: bool = False
@@ -68,7 +72,7 @@ class PendingDraws:
     """Draws [rows, steps] on their way to the host for the jobs of one launch."""
 
     jobs: list[SentenceJob]
-    host: torch.Tensor
+    host: torch.Tensor | np.ndarray
     ready: torch.cuda.Event | None
 
 
@@ -122,6 +126,8 @@ class TextToSemanticEngine:
         self.host_buffers = [
             torch.empty(largest, dtype=torch.int64, pin_memory=self.is_cuda) for _ in range(HOST_BUFFER_COUNT)
         ]
+        graphs = self.runner.row_graphs
+        self.host_rounds = [] if graphs is None else [HostRound(graphs) for _ in range(HOST_BUFFER_COUNT)]
         self.next_host_buffer = 0
         self.inbox: queue.SimpleQueue[tuple[list[SentenceJob], torch.cuda.Event | None] | None] = queue.SimpleQueue()
         self.waiting: deque[SentenceJob] = deque()
@@ -273,18 +279,24 @@ class TextToSemanticEngine:
             job.launched_tokens = 1
             self.committed_slots += job.reserve
             tokens += job.prompt_length
+            job.slots.append(self.kv_pool.allocate(job.prompt_length))
             rows.append(
                 PrefillRow(
                     pool_row=job.pool_row,
                     state=job.state,
                     max_new_tokens=job.max_new_tokens,
-                    slots=self.kv_pool.allocate(job.prompt_length),
+                    slots=job.slots[0],
                 )
             )
             self.running.append(job)
         jobs = self.running[-len(rows) :]
-        draws = self.runner.prefill(rows)
-        self.copy_to_host(jobs, draws.view(-1, 1))
+        graphs = self.runner.row_graphs
+        shape = None if graphs is None else graphs.prefill_shape(len(rows), max(job.prompt_length for job in jobs))
+        if graphs is None or shape is None:
+            self.copy_to_host(jobs, self.runner.prefill(rows).view(-1, 1))
+        else:
+            host = self.next_host_round()
+            self.pending.append(PendingDraws(jobs, graphs.prefill(shape, rows, host), host.ready))
         return True
 
     def burst_steps(self, jobs: list[SentenceJob]) -> int:
@@ -301,36 +313,51 @@ class TextToSemanticEngine:
         if not jobs:
             return False
         else:
-            states = [job.state for job in jobs]
-        device = self.device
-        pool_rows, seq_lens = (
-            torch.tensor(
-                [[job.pool_row for job in jobs], [job.kv_length for job in jobs]],
-                dtype=torch.int64,
-                pin_memory=self.is_cuda,
-            )
-            .to(device, non_blocking=True)
-            .unbind()
-        )
-        if self.runner.can_burst(states):
-            steps = self.burst_steps(jobs)
-            slots = self.kv_pool.allocate(len(jobs) * steps).view(len(jobs), steps)
-            draws = self.runner.decode_burst(pool_rows, seq_lens, slots)
+            graphs = self.runner.row_graphs
+        if graphs is None:
+            slots = self.launch_steps(jobs)
         else:
-            steps = 1
-            slots = self.kv_pool.allocate(len(jobs))
-            draws = self.runner.decode_step(
-                pool_rows,
-                seq_lens,
-                slots,
-                max(job.kv_length for job in jobs) + 1,
-                states,
-            ).view(-1, 1)
-        for job in jobs:
+            slots = self.launch_burst(jobs, graphs)
+        steps = slots.shape[1]
+        for job, row_slots in zip(jobs, slots, strict=True):
+            job.slots.append(row_slots)
             job.kv_length += steps
             job.launched_tokens += steps
-        self.copy_to_host(jobs, draws)
         return True
+
+    def launch_burst(self, jobs: list[SentenceJob], graphs: RowGraphs) -> np.ndarray:
+        """Decode with one captured graph for all steps; returns the KV slots written, [rows, steps]."""
+        steps = max(captured for captured in BURST_STEPS if captured <= self.burst_steps(jobs))
+        slots = self.kv_pool.allocate(len(jobs) * steps).reshape(len(jobs), steps)
+        host = self.next_host_round()
+        draws = graphs.burst([job.pool_row for job in jobs], [job.kv_length for job in jobs], slots, host)
+        self.pending.append(PendingDraws(jobs, draws, host.ready))
+        return slots
+
+    def launch_steps(self, jobs: list[SentenceJob]) -> np.ndarray:
+        """Decode a captured step at a time, or one eager step; returns the KV slots written, [rows, steps]."""
+        states = [job.state for job in jobs]
+        bursts = self.runner.can_burst(states)
+        steps = self.burst_steps(jobs) if bursts else 1
+        slots = self.kv_pool.allocate(len(jobs) * steps).reshape(len(jobs), steps)
+        rows_and_lengths = np.array([(job.pool_row, job.kv_length) for job in jobs], dtype=np.int64)
+        inputs = host_values_on_device(np.concatenate((rows_and_lengths, slots), axis=1), torch.int64, self.device)
+        pool_rows, seq_lens, device_slots = (
+            inputs[:, 0].contiguous(),
+            inputs[:, 1].contiguous(),
+            inputs[:, 2:].contiguous(),
+        )
+        if bursts:
+            draws = self.runner.decode_burst(pool_rows, seq_lens, device_slots)
+        else:
+            longest = max(job.kv_length for job in jobs) + 1
+            draws = self.runner.decode_step(pool_rows, seq_lens, device_slots[:, 0], longest, states).view(-1, 1)
+        self.copy_to_host(jobs, draws)
+        return slots
+
+    def next_host_round(self) -> HostRound:
+        self.next_host_buffer = (self.next_host_buffer + 1) % HOST_BUFFER_COUNT
+        return self.host_rounds[self.next_host_buffer]
 
     def copy_to_host(self, jobs: list[SentenceJob], draws: torch.Tensor) -> None:
         buffer = self.host_buffers[self.next_host_buffer]
@@ -378,7 +405,8 @@ class TextToSemanticEngine:
 
     def release(self, job: SentenceJob) -> None:
         self.close_row(job)
-        self.kv_pool.free_row(job.pool_row, job.kv_length)
+        self.kv_pool.free(np.concatenate(job.slots))
+        job.slots.clear()
         self.free_rows.append(job.pool_row)
         self.committed_slots -= job.reserve
         self.running.remove(job)

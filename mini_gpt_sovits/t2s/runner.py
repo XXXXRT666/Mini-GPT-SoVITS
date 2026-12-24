@@ -10,6 +10,7 @@ import bisect
 from dataclasses import dataclass
 from itertools import product
 
+import numpy as np
 import torch
 
 from mini_gpt_sovits.platform import current_platform
@@ -34,10 +35,13 @@ from mini_gpt_sovits.t2s.decode_kernels import (
     write_burst_slots,
     write_prefix_attention,
 )
+from mini_gpt_sovits.t2s.decode_layers import MAX_DECODE_LAYER_ROWS, DecodeLayers, supports_decode_layers
 from mini_gpt_sovits.t2s.kv_pool import KVPool
 from mini_gpt_sovits.t2s.model import GPTSoVITSTextToSemanticModel
 from mini_gpt_sovits.t2s.murmur_hash import multinomial_with_seed
+from mini_gpt_sovits.t2s.row_graphs import RowGraphs
 from mini_gpt_sovits.t2s.top_k import SEMANTIC_VOCAB_SIZE, draw_top_k
+from mini_gpt_sovits.utils.cuda_kernels import supports_dependent_kernels
 
 
 # note (XXXXRT666): temperatures are floored at this so a zero temperature still divides
@@ -76,6 +80,11 @@ class TextToSemanticState:
     seed: int | None
     semantic_ids: torch.Tensor | None = None
     finish_reason: str | None = None
+
+    @property
+    def sampling_knobs(self) -> tuple[float, float, float]:
+        """The columns of the runner's sampling_knobs."""
+        return self.repetition_penalty, self.top_p, max(self.temperature, MIN_TEMPERATURE)
 
 
 def semantic_probabilities(
@@ -272,11 +281,11 @@ class PrefillRow:
     pool_row: int
     state: TextToSemanticState
     max_new_tokens: int
-    slots: torch.Tensor
+    slots: np.ndarray
 
 
 def host_values_on_device(
-    values: list[list[int]] | list[list[float]],
+    values: list[list[int]] | list[list[float]] | np.ndarray,
     dtype: torch.dtype,
     device: torch.device,
 ) -> torch.Tensor:
@@ -371,7 +380,17 @@ class TextToSemanticRunner:
             and kv_pool.dtype == torch.float16
             and supports_fused_attention(config, device)
         )
-        if self.fused_prefill:
+        uses_row_graphs = (
+            self.fused_prefill
+            and bool(self.sampler_graph_batch_sizes)
+            and config.vocab_size == SEMANTIC_VOCAB_SIZE
+            and supports_decode_layers(model)
+            and supports_dependent_kernels(device)
+        )
+        self.decode_layers = DecodeLayers(model) if uses_row_graphs else None
+        # note (XXXXRT666): whole prefills and bursts, in place of the graphs of single prefills and steps
+        self.row_graphs: RowGraphs | None = None
+        if self.fused_prefill and not uses_row_graphs:
             capture_stream = torch.cuda.Stream(device=device)
             pool = torch.cuda.graph_pool_handle()
             self.prefill_graphs = {
@@ -389,6 +408,14 @@ class TextToSemanticRunner:
                 else pool_row_sorted_semantic_probabilities
             )
             self.capture_sampler_graphs(config.vocab_size, device)
+            if uses_row_graphs:
+                self.row_graphs = RowGraphs(
+                    self,
+                    row_capacities=PREFILL_ROW_CAPACITIES,
+                    token_capacities=PREFILL_TOKEN_CAPACITIES,
+                )
+            else:
+                pass
         else:
             # note (XXXXRT666): the eager distribution is about 25 small launches a step, which leaves the GPU waiting on the host
             self.draw_distribution = (
@@ -400,6 +427,20 @@ class TextToSemanticRunner:
                 self.warm_sampler(config.vocab_size, device)
             else:
                 pass
+
+    def decodes_layers(self, rows: int) -> bool:
+        return self.decode_layers is not None and rows <= MAX_DECODE_LAYER_ROWS
+
+    def prefill_logits(
+        self,
+        embeddings: torch.Tensor,
+        slots: torch.Tensor,
+        starts: torch.Tensor,
+        lengths: torch.Tensor,
+        phones: torch.Tensor,
+        capacity: int,
+    ) -> torch.Tensor:
+        return prefill_rows(self.model, self.kv_pool, embeddings, slots, starts, lengths, phones, capacity)
 
     @property
     def largest_graph_batch(self) -> int:
@@ -678,7 +719,7 @@ class TextToSemanticRunner:
             phone_counts.append(phone_count)
             sequence_lengths.append(phone_count + semantic_ids.shape[0])
             semantic_histories.append(semantic_ids)
-            assert row.slots.numel() == sequence_lengths[-1]
+            assert row.slots.size == sequence_lengths[-1]
         states = [row.state for row in rows]
         # note (XXXXRT666): send one buffer per dtype. Keep 63-bit seeds out of the float32 sampling parameters.
         history_lengths = [history.numel() for history in semantic_histories]
@@ -709,11 +750,7 @@ class TextToSemanticRunner:
             history_ids = torch.cat(semantic_histories)
         self.seen_semantic_ids.index_put_((history_rows, history_ids), self.seen_marker)
         self.sampling_knobs[:, pool_rows] = host_values_on_device(
-            [
-                [state.repetition_penalty for state in states],
-                [state.top_p for state in states],
-                [max(state.temperature, MIN_TEMPERATURE) for state in states],
-            ],
+            [list(column) for column in zip(*(state.sampling_knobs for state in states), strict=True)],
             torch.float32,
             device,
         )
@@ -722,7 +759,7 @@ class TextToSemanticRunner:
         self.seeded_rows[pool_rows] = seeded.bool()
         # note (XXXXRT666): record each prompt's slots in its row of the token table, where decode reads them.
         total = sum(sequence_lengths)
-        kv_locations = torch.cat([row.slots for row in rows])
+        kv_locations = host_values_on_device(np.concatenate([row.slots for row in rows]), torch.int64, device)
         starts = prompt_lengths.cumsum(0) - prompt_lengths
         table_rows = pool_rows.repeat_interleave(prompt_lengths, output_size=total)
         table_positions = torch.arange(total, device=device) - starts.repeat_interleave(
