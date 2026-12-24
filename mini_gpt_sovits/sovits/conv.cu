@@ -1,5 +1,5 @@
 // A 1-D convolution over [rows, frames, channels] FP16 activations as one
-// dependent launch. CI input channels, TAPS and DIL of the kernel, LEFT frames
+// launch. CI input channels, TAPS and DIL of the kernel, LEFT frames
 // read before the current one. A block computes MB frames of NW * 8 output
 // channels. Shared memory holds the input as strips of 8 channels with 16 bytes
 // a frame, so a tap is only an offset of DIL * 16 bytes. Weights come in chunks
@@ -57,7 +57,6 @@ conv(const u16 *x0, const u16 *x1, const u16 *x2, const u16 *residual,
      int in_pitch, int second_pitch, int kept_pitch, int residual_pitch,
      int out_pitch, int extra_pitch, int bias_pitch, float scale,
      float slope_in, float slope_out) {
-  launch_next();
   extern __shared__ __align__(16) char raw[];
   S &s = *(S *)raw;
   const int lane = threadIdx.x & 31, wp = threadIdx.x >> 5, row = blockIdx.z,
@@ -82,7 +81,6 @@ conv(const u16 *x0, const u16 *x1, const u16 *x2, const u16 *residual,
   Fragments<UN, MO> next;
   next.load<WO * MO>((const A4 *)w, 0, tile);
 #endif
-  wait_previous();
   const int valid = min(frames, lengths[row] * rate);
   const i64 in_base = (i64)row * frames * in_pitch;
   const int last8 = min(NW, (channels - (int)blockIdx.y * NW * 8) / 8);

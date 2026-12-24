@@ -1,5 +1,5 @@
 // Attention of MQ = 32 queries of one head over every key of a row, FP16 [rows,
-// frames, pitch] tensors, one dependent launch. DIM channels a head, REL adds
+// frames, pitch] tensors, one launch. DIM channels a head, REL adds
 // the learned relative keys and values of offsets -4..4. Shared memory holds
 // KEYS keys at a time, a multiple of 16; a longer memory takes several turns.
 #ifdef DIM
@@ -33,7 +33,6 @@ attention(const u16 *query, const u16 *key, const u16 *value, const u16 *rel_k,
           const u16 *rel_v, u16 *out, const int *query_lengths,
           const int *key_lengths, int queries, int keys, int query_pitch,
           int memory_pitch, int out_pitch, float scale) {
-  launch_next();
   extern __shared__ __align__(16) char raw[];
   S &s = *(S *)raw;
   const int lane = threadIdx.x & 31, wp = threadIdx.x >> 5, g = lane >> 2,
@@ -46,7 +45,6 @@ attention(const u16 *query, const u16 *key, const u16 *value, const u16 *rel_k,
     for (int i = threadIdx.x; i < 9 * N8; i += 256)
       cp16(s.rel_v[i / N8] + (i % N8) * 8, rel_v + i * 8);
   }
-  wait_previous();
   const int nq = min(queries, query_lengths[row]),
             nk = min(keys, key_lengths[row]);
   if (f0 >= nq)
@@ -279,8 +277,6 @@ SHARED(embed, 0)
 extern "C" __global__ void embed(const i64 *ids, const u16 *table, u16 *out,
                                  int frames, int repeat, int channels,
                                  int pitch) {
-  launch_next();
-  wait_previous();
   const int pieces = channels / 8, i = blockIdx.x * 256 + threadIdx.x,
             f = i / pieces, n = i % pieces;
   if (f < frames)

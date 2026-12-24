@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Channels-last FP16 convolutions as dependent launches (conv.cu, resblock.cu), and the HiFi-GAN generator as a chain of them."""
+"""Channels-last FP16 convolutions (conv.cu, resblock.cu), and the HiFi-GAN generator as a chain of them."""
 
 from __future__ import annotations
 
@@ -452,7 +452,7 @@ class UpsamplingStage:
 
 
 class WaveformChain:
-    """The HiFi-GAN generator as one chain of dependent launches. Only residual states and activated half steps leave a block."""
+    """The HiFi-GAN generator as one chain of launches. Only residual states and activated half steps leave a block."""
 
     def __init__(self, generator: Generator, *, slope: float, final_slope: float) -> None:
         self.slope, self.final_slope = slope, final_slope

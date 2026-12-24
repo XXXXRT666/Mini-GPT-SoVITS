@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The V2 Pro prior and inverse flow as one chain of dependent launches (conv.cu, attention.cu) over channels-last FP16 states."""
+"""The V2 Pro prior and inverse flow as one chain of launches (conv.cu, attention.cu) over channels-last FP16 states."""
 
 from __future__ import annotations
 

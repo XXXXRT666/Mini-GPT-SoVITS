@@ -12,7 +12,8 @@ typedef unsigned long long u64;
 
 // Programmatic dependent launch, on targets that have it (DEPENDENT). A kernel
 // starts the next one at once, reads what no running kernel writes (weights,
-// tables), and waits before it touches anything else.
+// tables), and waits before it touches anything else. A file calls both or
+// neither: without the wait its kernels are launched in the ordinary way.
 D void launch_next() {
 #if DEPENDENT
   asm volatile("griddepcontrol.launch_dependents;" ::: "memory");

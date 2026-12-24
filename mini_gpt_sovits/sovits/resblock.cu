@@ -244,7 +244,6 @@ D void pairs(Sums &acc, S &s, const Place &p, int first, int valid, float slope,
 extern "C" __global__ void resblock(const u16 *x, u16 *out, const char *weight,
                                     const u16 *bias, const int *lengths,
                                     int rate, int frames, float slope) {
-  launch_next();
   extern __shared__ __align__(16) char raw[];
   S &s = *(S *)raw;
   const int row = blockIdx.y, f0 = blockIdx.x * MB;
@@ -252,7 +251,6 @@ extern "C" __global__ void resblock(const u16 *x, u16 *out, const char *weight,
   Weights w(s, weight);
   for (int i = threadIdx.x; i < CONVS * STRIPS; i += THREADS)
     ((A4 *)s.bias)[i] = ldg((const A4 *)bias + i);
-  wait_previous();
   const int valid = min(frames, lengths[row] * rate);
   const u16 *from = x + (i64)row * frames * C;
   if (f0 >= valid) {

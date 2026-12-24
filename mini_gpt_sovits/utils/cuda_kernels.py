@@ -160,7 +160,8 @@ class Kernel:
         driver = cuda_driver()
         self.name, self.threads = name, threads
         target = kernel_target()
-        self.dependent = int(target.dependent)
+        # note (XXXXRT666): the vocoder does without dependent launch. Its next blocks would hold their place on the SMs while they wait, which costs up to 9% of the throughput when tokens are decoded at the same time.
+        self.dependent = int(target.dependent and "wait_previous();" in read_source(file))
         self.module, self.cubin = load_module(target, file, wgmma, defines)
         self.function = ctypes.c_void_p()
         check(driver.cuModuleGetFunction(ctypes.byref(self.function), self.module, name.encode()), name)
