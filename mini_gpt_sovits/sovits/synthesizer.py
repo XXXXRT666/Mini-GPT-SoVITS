@@ -24,6 +24,7 @@ from mini_gpt_sovits.sovits.decoder import (
     frame_mask,
     padded_lengths,
 )
+from mini_gpt_sovits.sovits.prior import PriorChain, PriorChainGraph
 from mini_gpt_sovits.sovits.style_encoder import MelStyleEncoder
 from mini_gpt_sovits.sovits.text_encoder import (
     HUBERT_CHANNELS,
@@ -32,6 +33,7 @@ from mini_gpt_sovits.sovits.text_encoder import (
     speed_adjusted_lengths,
 )
 from mini_gpt_sovits.utils.channels_last_conv import is_channels_last_conv_device
+from mini_gpt_sovits.utils.cuda_kernels import supports_dependent_kernels
 from mini_gpt_sovits.utils.lru_cache import TensorLruCache
 
 
@@ -44,8 +46,7 @@ TIMBRE_CACHE_BYTES = 1024 * 1024
 # note (XXXXRT666): Finer buckets avoid running the 640x upsampler over long padded tails.
 WAVEFORM_FRAME_CAPACITIES = (128, 192, 256, 320, 384, 448, 544)
 PRIOR_FRAME_CAPACITIES = (192, 320, 448, 544)
-# note (XXXXRT666): Bound the graph pool to the small V2 batches with high host launch cost.
-MAX_WAVEFORM_GRAPH_ROWS = 8
+PRIOR_ROW_CAPACITIES = (1, 4, 8, 16)
 
 
 @dataclass(kw_only=True)
@@ -164,7 +165,7 @@ class SoVITSSynthesizer(SemanticCodec):
     def __init__(self, config: SoVITSConfig) -> None:
         super().__init__()
         self.config = config
-        self.prior_graphs: list[PriorGraph] = []
+        self.prior_graphs: list[PriorGraph | PriorChainGraph] = []
         self.version = config.version
         self.sample_rate = config.sampling_rate
         self.reference_cache = TensorLruCache[tuple[torch.Tensor, torch.Tensor, torch.Tensor]](
@@ -226,20 +227,10 @@ class SoVITSSynthesizer(SemanticCodec):
             if dtype == torch.float16 and torch.cuda.get_device_capability(device)[0] >= 8:
                 model.dec.capture_waveforms(
                     WAVEFORM_FRAME_CAPACITIES,
-                    max_batch_size=(
-                        min(max_batch_size, MAX_WAVEFORM_GRAPH_ROWS) if config.uses_speaker_embedding else 1
-                    ),
+                    max_batch_size=max_batch_size if config.uses_speaker_embedding else 1,
                 )
                 if config.uses_speaker_embedding:
-                    stream = torch.cuda.Stream(device=device)
-                    stream.wait_stream(torch.cuda.current_stream(device))
-                    pool = torch.cuda.graph_pool_handle()
-                    model.prior_graphs = [
-                        PriorGraph(model, rows, frames, stream, pool)
-                        for rows in (16, 8, 4, 1)
-                        for frames in reversed(PRIOR_FRAME_CAPACITIES)
-                    ]
-                    model.prior_graphs.reverse()
+                    model.capture_priors(device)
                 else:
                     pass
             else:
@@ -247,6 +238,27 @@ class SoVITSSynthesizer(SemanticCodec):
         else:
             pass
         return model.eval().requires_grad_(False)
+
+    def capture_priors(self, device: torch.device) -> None:
+        """Graphs of the V2 Pro prior and inverse flow in ascending capacity."""
+        stream = torch.cuda.Stream(device=device)
+        stream.wait_stream(torch.cuda.current_stream(device))
+        pool = torch.cuda.graph_pool_handle()
+        most_phones = prior_phone_capacity(PRIOR_FRAME_CAPACITIES[-1])
+        chain = (
+            PriorChain(self, frames=PRIOR_FRAME_CAPACITIES[-1], phones=most_phones)
+            if supports_dependent_kernels(device)
+            else None
+        )
+        # note (XXXXRT666): the largest graph comes first so that the others reuse its blocks in the shared pool.
+        for rows in reversed(PRIOR_ROW_CAPACITIES):
+            for frames in reversed(PRIOR_FRAME_CAPACITIES):
+                self.prior_graphs.append(
+                    PriorGraph(self, rows, frames, stream, pool)
+                    if chain is None
+                    else PriorChainGraph(chain, rows, frames, prior_phone_capacity(frames), stream, pool)
+                )
+        self.prior_graphs.reverse()
 
     def condition(self, reference: VoiceReference) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Style and content conditioning, independent of target phones and speed."""
@@ -296,11 +308,12 @@ class SoVITSSynthesizer(SemanticCodec):
         frame_lengths = padded_lengths(frame_counts, device)
         noise = sample_noise(self.config.inter_channels, frame_counts, generators, device)
         for graph in self.prior_graphs:
+            rows, frames, phones = graph.capacity
             if (
                 speed == 1
-                and len(frame_counts) <= graph.phones.shape[0]
-                and noise.shape[-1] <= graph.noise.shape[-1]
-                and batch.phone_ids.shape[-1] <= graph.phones.shape[-1]
+                and len(frame_counts) <= rows
+                and noise.shape[-1] <= frames
+                and batch.phone_ids.shape[-1] <= phones
             ):
                 latent = graph.replay(batch, content_timbre, flow_bias, noise, noise_scale)
                 break
@@ -330,6 +343,10 @@ class SoVITSSynthesizer(SemanticCodec):
         return [waveform[index, 0, : frames * samples_per_frame].float() for index, frames in enumerate(frame_counts)]
 
 
+def prior_phone_capacity(frames: int) -> int:
+    return 64 if frames <= 192 else 128
+
+
 class PriorGraph:
     """Capture the V2 Pro prior and inverse flow without consuming padded random draws."""
 
@@ -342,10 +359,11 @@ class PriorGraph:
         stream: torch.cuda.Stream,
         pool: torch.cuda._POOL_HANDLE,
     ) -> None:
+        self.capacity = rows, frames, prior_phone_capacity(frames)
         weight = model.enc_p.ssl_proj.weight
         with torch.cuda.stream(stream):
             self.codes = weight.new_zeros((1, rows, frames // SEMANTIC_FRAME_STRIDE), dtype=torch.long)
-            self.phones = weight.new_zeros((rows, 64 if frames <= 192 else 128), dtype=torch.long)
+            self.phones = weight.new_zeros((rows, self.capacity[2]), dtype=torch.long)
             self.timbre = weight.new_zeros(rows, MULTI_REFERENCE_TIMBRE_HIDDEN_CHANNELS, 1)
             self.flow_bias = model.flow.condition(weight.new_zeros(rows, model.config.gin_channels, 1))
             self.noise = weight.new_zeros(rows, model.config.inter_channels, frames)
