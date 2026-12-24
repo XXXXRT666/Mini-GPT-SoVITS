@@ -1,0 +1,2 @@
+# Kernels compiled by packaging/compile_kernels.py
+*.cubin binary

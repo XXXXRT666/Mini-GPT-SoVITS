@@ -44,7 +44,7 @@ mini-gpt-sovits = "mini_gpt_sovits.cli:main"
 include = ["mini_gpt_sovits*"]
 
 [tool.setuptools.package-data]
-mini_gpt_sovits = ["webui/*.html"]
+mini_gpt_sovits = ["webui/*.html", "**/*.cu", "cubin/*.cubin"]
 
 # note (XXXXRT666): PyTorch builds 2.16 for Python 3.15 only against CUDA 13.2, and PyPI's Windows wheel is CPU-only, so uv takes torch and flash-attn-3 from the cu132 index on Linux and Windows. torchaudio stays on PyPI, whose wheel fits any torch and also covers Linux ARM.
 [tool.uv.sources]
