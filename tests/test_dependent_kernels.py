@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The compiled kernels and the weight layouts they read; running them needs an SM90 GPU."""
+
+import json
+
+import pytest
+import torch
+import torch.nn.functional as F
+
+from mini_gpt_sovits import nn
+from mini_gpt_sovits.sovits.conv import pack_weight, upsampling_weight
+from mini_gpt_sovits.t2s.decode_layers import MAX_DECODE_LAYER_ROWS, layout, pack_fragments
+from mini_gpt_sovits.utils.cuda_kernels import PACKAGE, cubin_path
+
+
+@pytest.mark.parametrize(("stride", "size"), [(10, 16), (8, 16), (2, 2), (2, 8)])
+def test_upsampling_as_an_ordinary_convolution(stride: int, size: int) -> None:
+    layer = nn.ConvTranspose1d(4, 3, size, stride, padding=(size - stride) // 2)
+    torch.nn.init.normal_(layer.weight)
+    assert layer.bias is not None
+    torch.nn.init.normal_(layer.bias)
+    hidden = torch.randn(2, 4, 9)
+    weight, left = upsampling_weight(layer)
+    padded = F.pad(hidden, (left, weight.shape[2] - 1 - left))
+    frames = F.conv1d(padded, weight, layer.bias.repeat(stride))
+    actual = frames.unflatten(1, (stride, 3)).permute(0, 2, 3, 1).flatten(2)
+    torch.testing.assert_close(actual, layer(hidden), atol=1e-5, rtol=1e-5)
+
+
+def test_pack_weight_orders_strips_and_pads_units() -> None:
+    weight = torch.arange(16 * 24 * 3, dtype=torch.float32).view(16, 24, 3)
+    packed = pack_weight(weight, channels=16, ahead=4)
+    # note (XXXXRT666): 3 taps of one strip pair, then the odd strips of taps 0 and 1, then of tap 2 alone, padded to 8 units
+    assert packed.shape == (1, 8, 2, 16, 8)
+    torch.testing.assert_close(packed[0, 1, 1].float(), weight[:, 8:16, 1])
+    torch.testing.assert_close(packed[0, 3, 1].float(), weight[:, 16:24, 1])
+    torch.testing.assert_close(packed[0, 4, 0].float(), weight[:, 16:24, 2])
+    assert not packed[0, 4, 1].any() and not packed[0, 5:].any()
+
+
+def test_pack_fragments_gives_each_lane_its_part_of_a_tile() -> None:
+    weight = torch.arange(17 * 32, dtype=torch.float32).view(17, 32)
+    packed = pack_fragments(weight)
+    assert packed.shape == (2, 2, 32, 8)
+    # note (XXXXRT666): lane 6 is group 1, quad 2 of the m16n8k16 A fragment: rows 1 and 9, columns 4, 5, 12 and 13
+    rows, columns = [1, 1, 9, 9, 1, 1, 9, 9], [4, 5, 4, 5, 12, 13, 12, 13]
+    torch.testing.assert_close(packed[0, 1, 6], weight[rows, [16 + column for column in columns]])
+    assert not packed[1, 0, 4:].any()
+
+
+def test_layouts_fit_the_attention_window() -> None:
+    for rows in range(1, MAX_DECODE_LAYER_ROWS + 1):
+        cut = layout(rows)
+        assert cut.window % 64 == 0 and 8 % cut.head_rows == 0
+
+
+def test_cubins_match_their_sources() -> None:
+    """Run packaging/compile_kernels.py if this fails after a change to a .cu file."""
+    variants = json.loads((PACKAGE / "cubin" / "kernels.json").read_text(encoding="utf-8"))
+    expected = {cubin_path(each["file"], each["wgmma"], tuple(each["defines"])) for each in variants}
+    assert set((PACKAGE / "cubin").glob("*.cubin")) == expected

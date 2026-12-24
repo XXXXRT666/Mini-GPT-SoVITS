@@ -6,5 +6,12 @@ import importlib.util
 collect_ignore = (
     []
     if importlib.util.find_spec("torch")
-    else ["test_kv_pool.py", "test_lru_cache.py", "test_request.py", "test_server.py"]
+    else [
+        "test_dependent_kernels.py",
+        "test_kv_pool.py",
+        "test_lru_cache.py",
+        "test_request.py",
+        "test_server.py",
+        "test_vocoder_batches.py",
+    ]
 )
