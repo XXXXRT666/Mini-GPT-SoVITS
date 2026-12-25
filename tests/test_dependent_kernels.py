@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """The compiled kernels and the weight layouts they read; running them needs a GPU."""
 
+import io
 import itertools
+import json
 import struct
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -10,7 +13,7 @@ import torch
 import torch.nn.functional as F
 
 from mini_gpt_sovits import nn
-from mini_gpt_sovits.cuda_kernels import compiler
+from mini_gpt_sovits.cuda_kernels import compiler, launcher
 from mini_gpt_sovits.cuda_kernels.compiler import compile_job, compile_jobs, find_nvrtc, listed_variants
 from mini_gpt_sovits.cuda_kernels.launcher import (
     KERNELS,
@@ -119,15 +122,38 @@ def test_listed_kernels_have_a_source_and_a_target() -> None:
     ("capabilities", "expected"),
     [([(8, 9), (12, 0)], {"sm_80", "sm_120"}), ([(7, 5)], set()), ([], {"sm_80", "sm_90a", "sm_120"})],
 )
-def test_installing_compiles_for_the_gpus_of_the_machine(
+def test_kernels_are_provided_for_the_gpus_of_the_machine(
     monkeypatch: pytest.MonkeyPatch, capabilities: list[tuple[int, int]], expected: set[str]
 ) -> None:
     compiled: list[compiler.Variant] = []
     monkeypatch.setattr(torch.cuda, "device_count", lambda: len(capabilities))
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index: capabilities[index])
-    monkeypatch.setattr(compiler, "compile_missing", compiled.extend)
-    compiler.compile_for_machine()
+    monkeypatch.setattr(compiler, "provide", compiled.extend)
+    compiler.provide_for_machine()
     assert {variant.target for variant in compiled} == expected
+
+
+def test_the_release_has_the_kernels_of_these_sources() -> None:
+    """After a change to a kernel, packaging/compile_kernels.py --archive makes the next release."""
+    assert json.loads(compiler.RELEASE.read_text("utf-8"))["tag"] == compiler.release_tag()
+
+
+def test_downloading_leaves_what_the_release_lacks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(launcher, "CUBINS", tmp_path)
+    monkeypatch.setattr(compiler, "CUBINS", tmp_path)
+    released, lacking = listed_variants()[:2]
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w:xz") as bundle:
+        for name in (released.path.name, "NOTICE", "../outside.cubin"):
+            member = tarfile.TarInfo(name)
+            member.size = 5
+            bundle.addfile(member, io.BytesIO(b"cubin"))
+    monkeypatch.setattr(compiler, "fetch_release", archive.getvalue)
+    assert compiler.download_missing([released, lacking]) == [lacking]
+    assert released.path.read_bytes() == b"cubin"
+    assert [path.name for path in tmp_path.iterdir()] == [released.path.name]
+    monkeypatch.setattr(compiler, "fetch_release", lambda: b"")
+    assert compiler.download_missing([released, lacking]) == [lacking]
 
 
 def test_every_kernel_file_compiles(tmp_path: Path) -> None:

@@ -1,10 +1,5 @@
 [build-system]
-# note (XXXXRT666): setup.py compiles the CUDA kernels with the NVRTC of PyTorch. uv takes this torch from the index in [tool.uv.sources] too, which uv pip does not do for [tool.uv.extra-build-dependencies].
-requires = [
-    "setuptools>=77",
-    "torch>=2.16; sys_platform != 'darwin'",
-    "nvidia-cuda-cccl>=13; sys_platform != 'darwin'",
-]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -51,7 +46,7 @@ mini-gpt-sovits = "mini_gpt_sovits.cli:main"
 include = ["mini_gpt_sovits*"]
 
 [tool.setuptools.package-data]
-mini_gpt_sovits = ["webui/*.html", "cuda_kernels/*.cu", "cuda_kernels/kernels.json", "cuda_kernels/cubin/*.cubin"]
+mini_gpt_sovits = ["webui/*.html", "cuda_kernels/*.cu", "cuda_kernels/*.json", "cuda_kernels/cubin/*.cubin"]
 
 # note (XXXXRT666): PyTorch builds 2.16 for Python 3.15 only against CUDA 13.2, and PyPI's Windows wheel is CPU-only, so uv takes torch and flash-attn-3 from the cu132 index on Linux and Windows. torchaudio stays on PyPI, whose wheel fits any torch and also covers Linux ARM.
 [tool.uv.sources]

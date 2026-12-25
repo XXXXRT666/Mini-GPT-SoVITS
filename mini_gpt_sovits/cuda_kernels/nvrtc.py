@@ -9,6 +9,13 @@ from pathlib import Path
 from typing import NamedTuple
 
 
+def write_whole(path: Path, content: bytes) -> None:
+    """Rename a finished file into place, as another server may be starting from the same folder."""
+    unfinished = path.with_suffix(f".{os.getpid()}")
+    unfinished.write_bytes(content)
+    unfinished.replace(path)
+
+
 class Job(NamedTuple):
     name: str
     source: str
@@ -36,11 +43,7 @@ def compile_source(library: str, job: Job) -> None:
     cubin = ctypes.create_string_buffer(size.value)
     nvrtc.nvrtcGetCUBIN(program, cubin)
     nvrtc.nvrtcDestroyProgram(ctypes.byref(program))
-    # note (XXXXRT666): renamed into place, as another server may be starting from the same folder.
-    path = Path(job.path)
-    unfinished = path.with_suffix(f".{os.getpid()}")
-    unfinished.write_bytes(cubin.raw)
-    unfinished.replace(path)
+    write_whole(Path(job.path), cubin.raw)
 
 
 if __name__ == "__main__":

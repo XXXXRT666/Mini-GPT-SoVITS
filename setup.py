@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Compile the CUDA kernels while the package is installed or built; everything else is in pyproject.toml.
+"""Put the compiled CUDA kernels into the package while it is installed or built; everything else is in pyproject.toml.
 
-PyTorch, whose NVRTC does the compiling, is among the build requirements; --no-build-isolation uses the one already installed instead. Kernels that cannot be compiled now are compiled by the server when it needs them.
+They are downloaded from the release on GitHub. What it lacks, such as kernels whose source was edited, is compiled if there is PyTorch to do it with, which takes --no-build-isolation; otherwise the server compiles it when it needs it.
 """
 
 import logging
@@ -15,26 +15,27 @@ from setuptools.command.build_py import build_py
 
 
 class BuildWithKernels(build_py):
-    """Compile into the source folder first, from where setuptools takes the cubins as package data."""
+    """Fill the source folder first, from where setuptools takes the cubins as package data."""
 
     def run(self) -> None:
         if sys.platform == "darwin" or os.environ.get("MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS") == "1":
             pass
-        elif find_spec("torch") is None:
-            print("the CUDA kernels are not compiled yet: there is no PyTorch in the build environment")
         else:
-            self.compile_kernels()
+            self.provide_kernels()
         super().run()
 
-    def compile_kernels(self) -> None:
+    def provide_kernels(self) -> None:
         # note (XXXXRT666): a PEP 517 build does not put the project on the path.
         sys.path.insert(0, str(Path(__file__).parent))
         from mini_gpt_sovits.cuda_kernels import compiler
 
         logging.basicConfig(level=logging.INFO, format="%(message)s")
+        compiler.delete_outdated()
         try:
-            compiler.delete_outdated()
-            compiler.compile_for_machine()
+            if find_spec("torch") is None:
+                compiler.download_missing(compiler.listed_variants())
+            else:
+                compiler.provide_for_machine()
         except OSError as error:
             # note (XXXXRT666): no NVRTC, as in PyTorch's CPU builds, or no way to download the headers of CUTLASS. The server tries again.
             print(f"the CUDA kernels are not compiled yet: {error}")

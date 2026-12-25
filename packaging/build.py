@@ -202,8 +202,9 @@ def main() -> None:
         python = install_python(root, Path(work))
         install_ffmpeg(root, Path(work))
     # note (XXXXRT666): uv takes PyTorch's CUDA 13.2 build from the index pyproject.toml names; check() makes sure of it.
-    # note (XXXXRT666): the runner has no GPU, so that setup.py compiles the CUDA kernels for every GPU.
     run(["uv", "pip", "install", "--python", python, "--compile-bytecode", REPOSITORY])
+    # note (XXXXRT666): the installation downloads the compiled CUDA kernels; this compiles what their release lacks.
+    run([python, "-I", REPOSITORY / "packaging" / "compile_kernels.py"])
     run(
         [python, "-I", REPOSITORY / "packaging" / "fetch_models.py"],
         env=os.environ | {"MODELSCOPE_CACHE": str(root / "cache" / "modelscope")},

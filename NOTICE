@@ -20,8 +20,9 @@ The CUDA kernels (.cu files) are built with the headers of CUTLASS 4.8.1
 (https://github.com/NVIDIA/cutlass), BSD-3-Clause, Copyright (c)
 2017-2026 NVIDIA CORPORATION & AFFILIATES, and of CCCL
 (https://github.com/NVIDIA/cccl), Apache License 2.0 with LLVM
-exceptions. The compiled kernels in the Windows package contain code
-from them; packaging/LICENSE.CUTLASS is the licence of CUTLASS.
+exceptions. The compiled kernels in the releases and in the Windows
+package contain code from them; packaging/LICENSE.CUTLASS is the licence
+of CUTLASS.
 
 The MLX runtime (native/) links MLX (https://github.com/ml-explore/mlx,
 MIT), OpenCC 1.4.2 (Apache-2.0; with marisa-trie 0.3.1 and darts-clone

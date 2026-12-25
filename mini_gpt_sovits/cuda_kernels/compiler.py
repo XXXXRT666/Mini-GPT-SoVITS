@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Compile .cu files with the NVRTC that comes with PyTorch and the headers of CUTLASS, which are downloaded when there is something to compile. setup.py compiles the kernels of the GPUs in this machine into cubin/ when PyTorch is there to build with; otherwise the server does so the first time it needs them. packaging/compile_kernels.py compiles them for every GPU."""
+"""Put the compiled kernels into cubin/: from the release on GitHub, which release.json names, or else compiled here with the NVRTC that comes with PyTorch and the headers of CUTLASS. setup.py does so when the package is installed, and the server for the kernels it still misses."""
 
 from __future__ import annotations
 
 import functools
 import hashlib
+import http.client
+import io
 import json
 import logging
 import os
@@ -18,13 +20,15 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-import torch
+lazy import torch
 
 from mini_gpt_sovits.cuda_kernels import nvrtc
 from mini_gpt_sovits.cuda_kernels.launcher import CUBINS, KERNELS, TARGETS, Target, cubin_path, module_source
 
 
 VARIANTS = KERNELS / "kernels.json"
+RELEASE = KERNELS / "release.json"
+RELEASES = "https://github.com/XXXXRT666/Mini-GPT-SoVITS/releases/download"
 # note (XXXXRT666): CUTLASS has functions without __device__, which NVRTC takes only with -default-device.
 OPTIONS = ("-std=c++17", "--use_fast_math", "-default-device", "-diag-suppress=177,20283")
 CUTLASS_VERSION = "4.8.1"
@@ -65,6 +69,53 @@ def list_variants(variants: list[Variant]) -> None:
     VARIANTS.write_text(f"[\n{lines}\n]\n", encoding="utf-8")
 
 
+def fetch(url: str, sha256: str) -> bytes:
+    try:
+        with urllib.request.urlopen(url, timeout=60) as response:
+            content = response.read()
+    except http.client.HTTPException as error:
+        raise OSError(f"{url}: {error!r}") from error
+    if hashlib.sha256(content).hexdigest() != sha256:
+        raise OSError(f"{url} does not have the expected SHA-256")
+    else:
+        return content
+
+
+def release_tag() -> str:
+    """The release that holds the compiled kernels of these sources."""
+    names = "\n".join(sorted(variant.path.name for variant in listed_variants()))
+    return f"cuda-kernels-{hashlib.sha256(names.encode()).hexdigest()[:12]}"
+
+
+@functools.cache
+def fetch_release() -> bytes:
+    """The archive of compiled kernels, or nothing if it cannot be downloaded."""
+    release = json.loads(RELEASE.read_text(encoding="utf-8"))
+    try:
+        return fetch(f"{RELEASES}/{release['tag']}/{release['tag']}.tar.xz", release["sha256"])
+    except OSError as error:
+        logger.info("The compiled CUDA kernels cannot be downloaded: %s", error)
+        return b""
+
+
+def download_missing(variants: list[Variant]) -> list[Variant]:
+    """Take what the release has of the missing variants, and return the others."""
+    missing = {variant.path.name: variant for variant in variants if not variant.path.exists()}
+    archive = fetch_release() if missing else b""
+    if archive:
+        CUBINS.mkdir(exist_ok=True)
+        with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
+            for member in bundle:
+                content = bundle.extractfile(member) if member.name in missing else None
+                if content is not None:
+                    nvrtc.write_whole(missing.pop(member.name).path, content.read())
+                else:
+                    pass
+    else:
+        pass
+    return list(missing.values())
+
+
 @functools.cache
 def find_nvrtc() -> str:
     packages = Path(torch.__file__).parents[1]
@@ -89,12 +140,7 @@ def fetch_cutlass() -> Path:
     top = f"cutlass-{CUTLASS_VERSION}/include/"
     with tempfile.TemporaryDirectory(dir=cache) as scratch:
         archive = Path(scratch) / "cutlass.tar.gz"
-        with urllib.request.urlopen(CUTLASS_ARCHIVE, timeout=60) as response:
-            archive.write_bytes(response.read())
-        if hashlib.sha256(archive.read_bytes()).hexdigest() != CUTLASS_SHA256:
-            raise RuntimeError(f"{CUTLASS_ARCHIVE} does not have the expected SHA-256")
-        else:
-            pass
+        archive.write_bytes(fetch(CUTLASS_ARCHIVE, CUTLASS_SHA256))
         with tarfile.open(archive) as bundle:
             members = [member for member in bundle.getmembers() if member.name.startswith(top)]
             bundle.extractall(scratch, members, filter="data")
@@ -147,8 +193,9 @@ def compile_jobs(jobs: list[nvrtc.Job]) -> None:
         list(pool.map(run_compiler, (jobs[index::count] for index in range(count))))
 
 
-def compile_missing(variants: list[Variant]) -> None:
-    missing = [variant for variant in variants if not variant.path.exists()]
+def provide(variants: list[Variant]) -> None:
+    """Download the missing variants, and compile those that the release does not have."""
+    missing = download_missing(variants)
     if not missing:
         return
     else:
@@ -162,14 +209,14 @@ def compile_missing(variants: list[Variant]) -> None:
 def compile_file(wanted: Variant) -> None:
     """The wanted variant and, since they will be needed next, all listed ones of the same file for the same GPUs."""
     alike = [variant for variant in listed_variants() if (variant.target, variant.file) == (wanted.target, wanted.file)]
-    compile_missing(sorted({wanted, *alike}))
+    provide(sorted({wanted, *alike}))
 
 
-def compile_for_machine() -> None:
+def provide_for_machine() -> None:
     """All listed variants for the GPUs of this machine. Without any, such as when a package is built for others, for every GPU that has kernels."""
     majors = {torch.cuda.get_device_capability(index)[0] for index in range(torch.cuda.device_count())}
     architectures = {target.architecture for major, target in TARGETS.items() if not majors or major in majors}
-    compile_missing([variant for variant in listed_variants() if variant.target in architectures])
+    provide([variant for variant in listed_variants() if variant.target in architectures])
 
 
 def delete_outdated() -> None:

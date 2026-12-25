@@ -11,10 +11,10 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-import torch
+lazy import torch
 
-from mini_gpt_sovits.platform import current_platform
 lazy from mini_gpt_sovits.cuda_kernels import compiler
+lazy from mini_gpt_sovits.platform import current_platform
 
 
 MAX_DYNAMIC_SHARED_BYTES = 8  # CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES
