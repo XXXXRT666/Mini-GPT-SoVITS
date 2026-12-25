@@ -343,6 +343,13 @@ class Generator(nn.Module):
         self.uses_channels_last = True
 
     @torch.no_grad()
+    def absorb_affine(self, scale: float, shift: float) -> None:
+        """Take x where the generator took scale * x + shift. FP16 keeps 8 to 13 dB more of a V5 mel in its [-1, 1] range than as a log mel."""
+        assert self.conv_pre.bias is not None
+        self.conv_pre.bias.data += shift * self.conv_pre.weight.sum((1, 2))
+        self.conv_pre.weight.data *= scale
+
+    @torch.no_grad()
     def capture_waveforms(self, frame_capacities: tuple[int, ...], *, max_batch_size: int = 1) -> None:
         """Share a graph pool across short waveforms of up to max_batch_size rows, in ascending capacity."""
         weight = self.conv_pre.weight
@@ -373,7 +380,7 @@ class Generator(nn.Module):
         graph = torch.cuda.CUDAGraph()
         if chain is not None:
             # note (XXXXRT666): the kernels read [rows, frames, channels].
-            latent = weight.new_zeros(rows, frames, self.conv_pre.in_channels).transpose(1, 2)
+            latent = weight.new_zeros(rows, frames, chain.pre.inputs).transpose(1, 2)
             with torch.cuda.graph(graph, stream=stream, pool=pool, capture_error_mode="thread_local"):
                 waveform = chain(latent.transpose(1, 2), bias, lengths)
         else:
@@ -410,7 +417,7 @@ class Generator(nn.Module):
         else:
             pass
         valid_mask = frame_mask(frame_lengths, latent.shape[-1])
-        latent = mask_padding(latent, valid_mask)
+        latent = mask_padding(latent.to(self.conv_pre.weight.dtype), valid_mask)
         if self.uses_channels_last:
             return self.forward_channels_last(latent, timbre_bias, valid_mask, frame_lengths=frame_lengths)
         elif valid_mask is not None and latent.is_cuda and torch.version.hip is None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -45,6 +46,7 @@ from mini_gpt_sovits.sovits.text_encoder import (
     speed_adjusted_lengths,
 )
 from mini_gpt_sovits.sovits_v5.block_cache import (
+    FRONT_BLOCK_COUNTS,
     BlockCacheConfig,
     warm_block_cache_kernels,
 )
@@ -53,9 +55,12 @@ from mini_gpt_sovits.sovits_v5.chunking import (
     TOTAL_CHUNK_FRAMES,
     synthesize_mel,
 )
+from mini_gpt_sovits.sovits_v5.content import FeatureChain, FeatureChainGraph
 from mini_gpt_sovits.sovits_v5.dit import TEXT_CHANNELS, DiTBlockGraph
-from mini_gpt_sovits.sovits_v5.mel import denormalize_mel
+from mini_gpt_sovits.sovits_v5.mel import MEL_CHANNELS, MEL_RANGE, denormalize_mel
+from mini_gpt_sovits.sovits_v5.sampler import FlowSampler, Schedule, Voice
 from mini_gpt_sovits.sovits_v5.vocoder import VocoderConfig
+from mini_gpt_sovits.utils.cuda_kernels import supports_cuda_kernels
 from mini_gpt_sovits.utils.lru_cache import TensorLruCache
 
 
@@ -66,8 +71,12 @@ WAVEFORM_FRAME_CAPACITIES = (384, 640, 896)
 # note (XXXXRT666): 50 Hz content frame and phone capacities for CUDA-graphed V5 content encoding.
 CONTENT_FRAME_CAPACITIES = ((192, 96), (320, 160), (448, 224))
 CONTENT_GRAPH_ROW_COUNTS = (1, 4, 8, 16)
+# note (XXXXRT666): one more capacity for the kernels: an eighth of the batches of a mixed load have a sentence of more than 9 s.
+LONG_CONTENT_CAPACITY = 640, 320
 # note (XXXXRT666): a ten-second 100 Hz reference takes about 2 MiB at 512 float32 channels.
 REFERENCE_CACHE_BYTES = 32 * 1024 * 1024
+# note (XXXXRT666): a voice's keys and values take 45 MiB for V5turbo and 352 MiB for V5dev, and 5 to 15 ms to make again. Smaller GPUs keep up to a twelfth of their memory.
+VOICE_CACHE_BYTES = 2 * 1024 * 1024 * 1024
 FEATURE_WAVENET_LAYERS = 8
 
 
@@ -126,7 +135,7 @@ class SoVITSV5Synthesizer(SemanticCodec):
     def __init__(self, config: SoVITSV5Config, vocoder_config: VocoderConfig) -> None:
         super().__init__()
         self.config = config
-        self.content_graphs: list[ContentFeatureGraph] = []
+        self.content_graphs: list[ContentFeatureGraph | FeatureChainGraph] = []
         self.version = config.version
         self.sample_rate = vocoder_config.sampling_rate
         self.samples_per_frame = math.prod(vocoder_config.upsample_rates)
@@ -143,6 +152,9 @@ class SoVITSV5Synthesizer(SemanticCodec):
         self.bridge = nn.Sequential(nn.Conv1d(config.inter_channels, TEXT_CHANNELS, 1), nn.LeakyReLU())
         self.wns1 = WaveNetEncoder(channels=TEXT_CHANNELS, timbre_channels=config.gin_channels)
         self.cfm = ConditionalFlowMatching()
+        # note (XXXXRT666): with the CUDA kernels the sampler replaces the cfm's own integration.
+        self.sampler: FlowSampler | None = None
+        self.voice_cache = TensorLruCache[Voice](max_bytes=VOICE_CACHE_BYTES)
         self.reference_cache = TensorLruCache[tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]](
             max_bytes=REFERENCE_CACHE_BYTES
         )
@@ -166,10 +178,10 @@ class SoVITSV5Synthesizer(SemanticCodec):
         device: torch.device,
         dtype: torch.dtype,
         max_batch_size: int,
-        cache_front_blocks: int = 0,
-        block_cache_downsample: int = 4,
+        guidance_rate: float = 0.0,
+        block_cache_config: BlockCacheConfig,
     ) -> SoVITSV5Synthesizer:
-        """Load the V5 weights and select the flow and waveform precision."""
+        """Load the V5 weights, select the flow and waveform precision and capture the graphs of the default sampling at guidance_rate."""
         vocoder_values = json.loads((directory / "vocoder" / "config.json").read_text(encoding="utf-8"))
         if not isinstance(vocoder_values, dict):
             raise ValueError(f"{directory / 'vocoder' / 'config.json'} is not a JSON object")
@@ -191,7 +203,9 @@ class SoVITSV5Synthesizer(SemanticCodec):
             use_fp8 = False
         model.cfm.estimator.fuse_projections(fp8=use_fp8)
         model.eval().requires_grad_(False)
-        if use_graphs:
+        if use_graphs and supports_cuda_kernels(device):
+            model.use_kernels(max_batch_size, guidance_rate, block_cache_config)
+        elif use_graphs:
             # note (XXXXRT666): keeping the mel projection and first upsampling stage in float32 preserved at least 54 dB SNR on the H200 speech samples.
             model.vocoder.ups[1:].half()
             model.vocoder.resblocks[model.vocoder.blocks_per_upsample :].half()
@@ -199,10 +213,42 @@ class SoVITSV5Synthesizer(SemanticCodec):
             model.vocoder.use_channels_last()
             model.vocoder.capture_waveforms(WAVEFORM_FRAME_CAPACITIES)
             model.capture_content_graphs(max_batch_size)
-            model.capture_block_graphs(max_batch_size, cache_front_blocks, block_cache_downsample)
+            cache = block_cache_config
+            cache_front_blocks = FRONT_BLOCK_COUNTS[cache.mode] if cache.mode != "auto" and cache.threshold > 0 else 0
+            model.capture_block_graphs(max_batch_size, cache_front_blocks, cache.downsample)
         else:
             pass
         return model
+
+    def use_kernels(self, max_batch_size: int, guidance_rate: float, block_cache_config: BlockCacheConfig) -> None:
+        """Run the flow and the waveform generator in CUDA kernels, with graphs for the default sampling."""
+        default_steps = CUDA_V5DEV_FLOW_STEPS if self.version == "v5dev" else DEFAULT_FLOW_STEPS[self.version]
+        branches = 2 if self.version == "v5dev" else 1
+        self.sampler = FlowSampler(self.cfm.estimator, max_rows=branches * max_batch_size, cache=block_cache_config)
+        self.sampler.capture(self.sampler.schedule(default_steps, guidance_rate))
+        memory = torch.cuda.get_device_properties(self.cfm.estimator.proj_out.weight.device).total_memory
+        self.voice_cache.max_bytes = min(VOICE_CACHE_BYTES, memory // 12)
+        for block in self.cfm.estimator.transformer_blocks:
+            # note (XXXXRT666): the sampler has its own copies of these weights.
+            del block.attn, block.ff
+        self.vocoder.absorb_affine(*MEL_RANGE)
+        self.vocoder.half()
+        long_frames = LONG_CONTENT_CAPACITY[0] * V5_FEATURE_FRAME_STRIDE
+        self.vocoder.capture_waveforms((*WAVEFORM_FRAME_CAPACITIES, long_frames), max_batch_size=max_batch_size)
+        self.capture_content_graphs(max_batch_size)
+
+    def voice(self, reference: VoiceReference, schedule: Schedule) -> Voice:
+        """What the sampler keeps of a reference."""
+        assert self.sampler is not None
+        key = (reference.key, schedule.flow_steps, schedule.branches) if reference.key is not None else None
+        voice = self.voice_cache.get(key)
+        if voice is None:
+            _, _, features, mel = self.condition(reference)
+            voice = self.sampler.prepare_voice(schedule, features, mel)
+            self.voice_cache.put(key, voice)
+        else:
+            pass
+        return voice
 
     def capture_content_graphs(self, max_batch_size: int) -> None:
         """Capture the content encoder, bridge and WaveNet for the supported sentence batches."""
@@ -215,17 +261,18 @@ class SoVITSV5Synthesizer(SemanticCodec):
             row_counts.append(max_batch_size)
         else:
             pass
+        capacities: tuple[tuple[int, int], ...] = CONTENT_FRAME_CAPACITIES
+        capture: Callable[..., ContentFeatureGraph | FeatureChainGraph] = partial(ContentFeatureGraph, self)
+        if self.sampler is not None:
+            most_frames, most_phones = CONTENT_FRAME_CAPACITIES[-1]
+            capture = partial(FeatureChainGraph, FeatureChain(self, frames=most_frames, phones=most_phones))
+            capacities = *CONTENT_FRAME_CAPACITIES, LONG_CONTENT_CAPACITY
+        else:
+            pass
         self.content_graphs = [
-            ContentFeatureGraph(
-                self,
-                row_count,
-                content_frame_capacity,
-                phone_capacity,
-                stream,
-                pool,
-            )
+            capture(row_count, content_frame_capacity, phone_capacity, stream, pool)
             for row_count in sorted(row_counts)
-            for content_frame_capacity, phone_capacity in CONTENT_FRAME_CAPACITIES
+            for content_frame_capacity, phone_capacity in capacities
         ]
         torch.cuda.current_stream(device).wait_stream(stream)
 
@@ -388,31 +435,47 @@ class SoVITSV5Synthesizer(SemanticCodec):
             reverse=True,
         )
         if shared_voice(references):
-            timbre_embedding, conditioning, reference_features, reference_mel = self.condition(references[0])
+            conditions = [self.condition(references[0])]
         else:
-            timbres, projections, features, mels = zip(*(self.condition(references[i]) for i in order))
-            timbre_embedding = torch.cat(timbres)
-            conditioning = torch.cat(projections)
-            reference_features = torch.cat(features)
-            reference_mel = torch.cat(mels)
+            conditions = [self.condition(references[i]) for i in order]
+        timbre_embedding, conditioning = (torch.cat(parts) for parts in list(zip(*conditions))[:2])
         batch = batch_content([semantic_ids[i] for i in order], [phone_ids[i] for i in order])
         target_lengths = [
             frames * V5_FEATURE_FRAME_STRIDE for frames in speed_adjusted_lengths(batch.content_lengths, speed)
         ]
         mel_lengths = padded_lengths(target_lengths, batch.semantic_ids.device)
         target_features = self.content_features(batch, timbre_embedding, conditioning, speed, mel_lengths)
-        mel = synthesize_mel(
-            self.cfm,
-            reference_features,
-            target_features,
-            reference_mel,
-            flow_steps=flow_steps,
-            guidance_rate=guidance_rate,
-            target_lengths=target_lengths,
-            generators=[generators[i] for i in order],
-            block_cache_config=block_cache_config,
-        )
-        waveforms = self.vocoder(denormalize_mel(mel), None, mel_lengths).float()
+        if self.sampler is not None:
+            schedule = self.sampler.schedule(flow_steps, guidance_rate)
+            # note (XXXXRT666): guidance asked of V5turbo doubles its rows, which then take two rounds.
+            count = self.sampler.max_rows // schedule.branches
+            mel = torch.zeros(len(order), MEL_CHANNELS, target_lengths[0], device=target_features.device)
+            for start in range(0, len(order), count):
+                rows = slice(start, start + count)
+                lengths = target_lengths[rows]
+                mel[rows, :, : lengths[0]] = self.sampler.synthesize(
+                    schedule,
+                    [self.voice(references[i], schedule) for i in order[rows]],
+                    target_features[rows, :, : lengths[0]],
+                    lengths=lengths,
+                    generators=[generators[i] for i in order[rows]],
+                )
+        else:
+            reference_features, reference_mel = (torch.cat(parts) for parts in list(zip(*conditions))[2:])
+            mel = denormalize_mel(
+                synthesize_mel(
+                    self.cfm,
+                    reference_features,
+                    target_features,
+                    reference_mel,
+                    flow_steps=flow_steps,
+                    guidance_rate=guidance_rate,
+                    target_lengths=target_lengths,
+                    generators=[generators[i] for i in order],
+                    block_cache_config=block_cache_config,
+                )
+            )
+        waveforms = self.vocoder(mel, None, mel_lengths).float()
         return [
             waveforms[row, 0, : target_lengths[row] * self.samples_per_frame]
             for row in sorted(range(len(order)), key=order.__getitem__)

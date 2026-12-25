@@ -352,7 +352,8 @@ class WaveformGraph:
         else:
             self.lengths[:rows].copy_(frame_lengths)
         self.lengths[rows:].zero_()
-        self.latent[:rows, :, :frames].copy_(latent)
+        # note (XXXXRT666): a chain pads the channels to whole strips.
+        self.latent[:rows, : latent.shape[1], :frames].copy_(latent)
         self.latent[:rows, :, frames:].zero_()
         if self.timbre_bias is not None:
             assert timbre_bias is not None

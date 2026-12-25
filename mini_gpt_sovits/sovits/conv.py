@@ -458,7 +458,7 @@ class WaveformChain:
         self.slope, self.final_slope = slope, final_slope
         pre, post, branches = generator.conv_pre, generator.conv_post, generator.blocks_per_upsample
         self.pre = Convolution(
-            pre.weight,
+            F.pad(pre.weight, (0, 0, 0, -pre.weight.shape[1] % STRIP_CHANNELS)),
             pre.bias,
             tile=Tile(1, 1, channel_tiles=16 if pre.weight.shape[0] % 96 else 12, ahead=4, ring=3),
             left=pre.padding[0],

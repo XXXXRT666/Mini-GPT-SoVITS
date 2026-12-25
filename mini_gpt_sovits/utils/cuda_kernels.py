@@ -21,7 +21,7 @@ PROGRAMMATIC_STREAM_SERIALIZATION = 6  # CU_LAUNCH_ATTRIBUTE_PROGRAMMATIC_STREAM
 DRIVER = "nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1"
 PACKAGE = Path(__file__).parents[1]
 NULL = ctypes.c_void_p(0)
-SHARED_SOURCES = {name: ("sovits/strips.cu",) for name in ("sovits/conv.cu", "sovits/resblock.cu")}
+SHARED_SOURCES = {name: ("sovits/strips.cu",) for name in ("sovits/conv.cu", "sovits/resblock.cu", "sovits_v5/dit.cu")}
 
 
 @dataclass(frozen=True)
@@ -101,14 +101,27 @@ def read_source(file: str) -> str:
 
 
 def wgmma_source(channels: int) -> str:
-    """wgmma.cu and the multiply of 64 frames by `channels` outputs, both operands in shared memory."""
+    """wgmma.cu and the multiplies of 64 rows by `channels` outputs. Their operands are in shared memory: wgmma adds to d, wgmma_zero replaces it, and wgmma8 multiplies E4M3. wgmma_across takes the first operand from registers and the second one by columns."""
     count = channels // 2
     registers = ", ".join(f"%{index}" for index in range(count))
     outputs = ", ".join(f'"+f"(d[{index}])' for index in range(count))
-    return read_source("sovits/wgmma.cu") + (
-        f"D void wgmma(float* d, u64 a, u64 b) {{\n"
-        f'  asm volatile("wgmma.mma_async.sync.aligned.m64n{channels}k16.f32.f16.f16 {{{registers}}}, '
-        f'%{count}, %{count + 1}, 1, 1, 1, 0, 0;" : {outputs} : "l"(a), "l"(b));\n}}\n'
+    start = f'  asm volatile("wgmma.mma_async.sync.aligned.m64n{channels}'
+    shared = f"{{{registers}}}, %{count}, %{count + 1}"
+    held = ", ".join(f"%{count + index}" for index in range(4))
+    return read_source("sovits/wgmma.cu") + "".join(
+        f'D void {name}(float* d, {first} a, u64 b) {{\n{start}{kind} {operands};" : {outputs} : {inputs});\n}}\n'
+        for name, first, kind, operands, inputs in (
+            ("wgmma", "u64", "k16.f32.f16.f16", f"{shared}, 1, 1, 1, 0, 0", '"l"(a), "l"(b)'),
+            ("wgmma_zero", "u64", "k16.f32.f16.f16", f"{shared}, 0, 1, 1, 0, 0", '"l"(a), "l"(b)'),
+            ("wgmma8", "u64", "k32.f32.e4m3.e4m3", f"{shared}, 1, 1, 1", '"l"(a), "l"(b)'),
+            (
+                "wgmma_across",
+                "const A4&",
+                "k16.f32.f16.f16",
+                f"{{{registers}}}, {{{held}}}, %{count + 4}, 1, 1, 1, 1",
+                '"r"(a.x), "r"(a.y), "r"(a.z), "r"(a.w), "l"(b)',
+            ),
+        )
     )
 
 

@@ -20,7 +20,12 @@ from mini_gpt_sovits.utils.cuda_kernels import Kernel, kernel_target
 if TYPE_CHECKING:
     from mini_gpt_sovits.sovits.decoder import ResidualCouplingLayer
     from mini_gpt_sovits.sovits.synthesizer import ContentBatch, SoVITSSynthesizer
-    from mini_gpt_sovits.sovits.text_encoder import ChannelLayerNorm, MultiHeadAttention, RelativePositionTransformer
+    from mini_gpt_sovits.sovits.text_encoder import (
+        ChannelLayerNorm,
+        MultiHeadAttention,
+        RelativePositionTransformer,
+        TextEncoder,
+    )
 
 
 ATTENTION_QUERIES = 32
@@ -227,17 +232,14 @@ class Coupling:
         self.shift([gated], target, lengths, residual=target)
 
 
-class PriorChain:
-    """Semantic codes, phones and noise to the generator's latent. Consecutive pointwise maps are multiplied together ahead of time."""
+class ContentChain:
+    """Semantic codes and phones to the last states of the text encoder. Consecutive pointwise maps are multiplied together ahead of time."""
 
     @torch.no_grad()
-    def __init__(self, model: SoVITSSynthesizer, *, frames: int, phones: int) -> None:
-        encoder = model.enc_p
-        self.channels = model.config.inter_channels
-        voice = encoder.ssl_proj.weight.new_zeros(1, model.config.gin_channels, 1)
-        self.conditioning_shape = model.flow.condition(voice).shape[1:3]
+    def __init__(self, encoder: TextEncoder, codebook: torch.Tensor, *, frames: int, phones: int) -> None:
         content_projection, content_bias = linear_map(encoder.ssl_proj)
-        self.content_table = fp16(model.quantizer.codebook @ content_projection.T + content_bias)
+        self.channels = content_projection.shape[0]
+        self.content_table = fp16(codebook @ content_projection.T + content_bias)
         self.phone_table = fp16(encoder.text_embedding.weight)
         self.content_layers, self.phone_layers, self.output_layers = (
             [EncoderLayer(stack, index, keys) for index in range(len(stack.attn_layers))]
@@ -272,16 +274,6 @@ class PriorChain:
         self.timbre_weight = back
         self.timbre_bias = back_bias + back @ (output_bias + content_bias)
         self.fuse = Convolution(torch.cat([back @ output, back @ content], 1).unsqueeze(-1), None, tile=FUSE_TILE)
-        assert encoder.proj is not None
-        self.sample = Reader(
-            *weight_and_bias(encoder.proj),
-            tile=OUTPUT_TILE,
-            norm=encoder.encoder2.norm_layers_2[-1],
-            finish="SAMPLE",
-        )
-        self.couplings = [
-            Coupling(coupling, flipped=index % 2 == 0) for index, coupling in enumerate(reversed(model.flow.flows[::2]))
-        ]
 
     def fusion_bias(self, timbre: torch.Tensor) -> torch.Tensor:
         """The bias [rows, channels] that a reference's timbre [rows, 512] gives the fused projection."""
@@ -300,32 +292,66 @@ class PriorChain:
         codes: torch.Tensor,
         phones: torch.Tensor,
         fusion_bias: torch.Tensor,
-        conditioning: torch.Tensor,
-        noise: torch.Tensor,
         frame_lengths: torch.Tensor,
         phone_lengths: torch.Tensor,
-    ) -> torch.Tensor:
-        """Codes [rows, frames / 2], phones [rows, phones], conditioning [rows, couplings, layers * 2 * channels] and scaled noise [rows, frames, channels] to the latent [rows, frames, channels]."""
-        rows, frames, channels = noise.shape
+    ) -> Residual:
+        """Codes [rows, frames / 2] and phones [rows, phones] to states [rows, frames, channels] before their last norm."""
+        rows, frames = codes.shape[0], codes.shape[1] * SEMANTIC_FRAME_STRIDE
+        new = functools.partial(self.phone_table.new_empty, rows)
         contents = Residual(self.look_up(codes, self.content_table, frames))
         texts = Residual(self.look_up(phones, self.phone_table, phones.shape[1]))
         for layer in self.content_layers:
             contents = layer(contents, frame_lengths)
         for layer in self.phone_layers:
             texts = layer(texts, phone_lengths)
-        query = noise.new_empty(rows, frames, self.width)
-        memory = noise.new_empty(rows, phones.shape[1], 2 * self.width)
-        fused = noise.new_empty(rows, frames, self.width + channels)
-        attended, content = fused.split((self.width, channels), 2)
+        query, memory = new(frames, self.width), new(phones.shape[1], 2 * self.width)
+        fused = new(frames, self.width + self.channels)
+        attended, content = fused.split((self.width, self.channels), 2)
         self.query(contents, query, frame_lengths, kept=content)
         self.memory(texts, memory, phone_lengths)
         key, value = memory.split(self.width, 2)
         self.cross_attention(self.heads, query, key, value, attended, frame_lengths, phone_lengths)
-        hidden = torch.empty_like(noise)
+        hidden = new(frames, self.channels)
         self.fuse([fused], hidden, frame_lengths, bias=fusion_bias)
         states = Residual(hidden)
         for layer in self.output_layers:
             states = layer(states, frame_lengths)
+        return states
+
+
+class PriorChain:
+    """Semantic codes, phones and noise to the generator's latent."""
+
+    @torch.no_grad()
+    def __init__(self, model: SoVITSSynthesizer, *, frames: int, phones: int) -> None:
+        encoder = model.enc_p
+        self.channels = model.config.inter_channels
+        voice = encoder.ssl_proj.weight.new_zeros(1, model.config.gin_channels, 1)
+        self.conditioning_shape = model.flow.condition(voice).shape[1:3]
+        self.content = ContentChain(encoder, model.quantizer.codebook, frames=frames, phones=phones)
+        assert encoder.proj is not None
+        self.sample = Reader(
+            *weight_and_bias(encoder.proj),
+            tile=OUTPUT_TILE,
+            norm=encoder.encoder2.norm_layers_2[-1],
+            finish="SAMPLE",
+        )
+        self.couplings = [
+            Coupling(coupling, flipped=index % 2 == 0) for index, coupling in enumerate(reversed(model.flow.flows[::2]))
+        ]
+
+    def __call__(
+        self,
+        codes: torch.Tensor,
+        phones: torch.Tensor,
+        fusion_bias: torch.Tensor,
+        conditioning: torch.Tensor,
+        noise: torch.Tensor,
+        frame_lengths: torch.Tensor,
+        phone_lengths: torch.Tensor,
+    ) -> torch.Tensor:
+        """Codes [rows, frames / 2], phones [rows, phones], conditioning [rows, couplings, layers * 2 * channels] and scaled noise [rows, frames, channels] to the latent [rows, frames, channels]."""
+        states = self.content(codes, phones, fusion_bias, frame_lengths, phone_lengths)
         latent = torch.empty_like(noise)
         self.sample(states, latent, frame_lengths, extra=noise)
         first, second = latent.chunk(2, 2)
@@ -350,7 +376,7 @@ class PriorChainGraph:
     ) -> None:
         self.chain = chain
         self.capacity = rows, frames, phones
-        like = chain.phone_table
+        like = chain.content.phone_table
         with torch.cuda.stream(stream):
             self.codes = like.new_zeros((rows, frames // SEMANTIC_FRAME_STRIDE), dtype=torch.long)
             self.phones = like.new_zeros((rows, phones), dtype=torch.long)
@@ -376,7 +402,7 @@ class PriorChainGraph:
         rows, _, frames = noise.shape
         self.codes[:rows, : batch.semantic_ids.shape[-1]].copy_(batch.semantic_ids[0])
         self.phones[:rows, : batch.phone_ids.shape[-1]].copy_(batch.phone_ids)
-        self.fusion_bias[:rows].copy_(self.chain.fusion_bias(timbre[:, :, 0]))
+        self.fusion_bias[:rows].copy_(self.chain.content.fusion_bias(timbre[:, :, 0]))
         self.conditioning[:rows].copy_(flow_bias[..., 0])
         self.noise[:rows, :frames].copy_((noise * noise_scale).transpose(1, 2))
         # note (XXXXRT666): the kernels skip rows of length zero.

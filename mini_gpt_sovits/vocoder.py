@@ -24,6 +24,7 @@ from mini_gpt_sovits.config import (
     DEFAULT_BLOCK_CACHE_THRESHOLD,
     DEFAULT_BLOCK_CACHE_WARMUP_STEPS,
     DEFAULT_FLOW_STEPS,
+    DEFAULT_GUIDANCE_RATES,
 )
 from mini_gpt_sovits.platform import current_platform
 from mini_gpt_sovits.sovits.config import (
@@ -33,7 +34,6 @@ from mini_gpt_sovits.sovits.config import (
 )
 from mini_gpt_sovits.sovits.synthesizer import SoVITSSynthesizer, VoiceReference
 from mini_gpt_sovits.sovits_v5.block_cache import (
-    FRONT_BLOCK_COUNTS,
     BlockCacheConfig,
     BlockCacheMode,
 )
@@ -320,12 +320,8 @@ class Vocoder:
                     device=device,
                     dtype=dtype,
                     max_batch_size=self.batch_size,
-                    cache_front_blocks=(
-                        FRONT_BLOCK_COUNTS[block_cache]
-                        if block_cache != "auto" and self.block_cache_config.threshold > 0
-                        else 0
-                    ),
-                    block_cache_downsample=self.block_cache_config.downsample,
+                    guidance_rate=DEFAULT_GUIDANCE_RATES[sovits_config.version],
+                    block_cache_config=self.block_cache_config,
                 )
             else:
                 self.synthesizer = SoVITSSynthesizer.from_directory(
@@ -493,7 +489,7 @@ class Vocoder:
             pass
         while not self.inbox.empty():
             self.pending.append(self.inbox.get())
-        candidates = []
+        candidates: list[SpeechJob] = []
         for message in self.pending:
             if message is None or message[0] != "complete" or len(candidates) == MATCHED_BATCHES * self.batch_size:
                 break
