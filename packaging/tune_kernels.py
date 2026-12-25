@@ -8,7 +8,6 @@ import argparse
 import functools
 import json
 import os
-import sys
 import tempfile
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -19,27 +18,43 @@ from typing import Any
 import torch
 
 from mini_gpt_sovits import nn, pipeline
+from mini_gpt_sovits.config import (
+    CUDA_V5DEV_CACHE_THRESHOLD,
+    CUDA_V5DEV_CACHE_WARMUP_STEPS,
+    CUDA_V5DEV_FLOW_STEPS,
+    DEFAULT_FLOW_STEPS,
+    DEFAULT_GUIDANCE_RATES,
+)
 from mini_gpt_sovits.hf_config import GPTSoVITSConfig
 from mini_gpt_sovits.sovits.config import SoVITSConfig
 from mini_gpt_sovits.sovits.conv import Convolution, ResidualPairs, WarpTile, WarpWindow
 from mini_gpt_sovits.sovits.synthesizer import SoVITSSynthesizer, VoiceReference
+from mini_gpt_sovits.sovits_v5 import sampler
+from mini_gpt_sovits.sovits_v5.block_cache import BlockCacheConfig
+from mini_gpt_sovits.sovits_v5.synthesizer import SoVITSV5Config, SoVITSV5Synthesizer
 from mini_gpt_sovits.t2s import decode_layers, runner
 from mini_gpt_sovits.t2s.kv_pool import KVPool
 from mini_gpt_sovits.t2s.model import GPTSoVITSTextToSemanticModel
-from mini_gpt_sovits.utils import cuda_kernels
-
-
-sys.path.insert(0, str(Path(__file__).parent))
-
-import compile_kernels  # noqa: E402
+from mini_gpt_sovits.utils import compile_kernels, cuda_kernels
 
 
 ROWS = (1, 2, 4, 8, 16, 32, 64)
 SENTENCES = (1, 4, 8, 16)
+V5_SENTENCES = (1, 2, 4, 8)
 CACHED_TOKENS = 300
 CONTEXT = 1024
 SEMANTIC_TOKENS = 120
 MAX_SHARED_BYTES = 99 * 1024
+# note (XXXXRT666): the fields of sampler.WarpLayout.
+WARP_CUTS = (
+    (128, 1, 4, 4, 2, 4),
+    (128, 1, 4, 4, 2, 2),
+    (128, 1, 4, 4, 4, 4),
+    (128, 1, 2, 2, 2, 4),
+    (64, 1, 2, 4, 2, 4),
+    (128, 2, 4, 4, 2, 4),
+    (256, 1, 4, 2, 2, 4),
+)
 SWITCH = "MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS"
 
 
@@ -116,14 +131,52 @@ def random_voice(device: torch.device) -> VoiceReference:
         key="random",
         spectrogram=torch.rand(1, 1025, 250, device=device),
         speaker_embedding=torch.randn(1, 20480, device=device),
-        prompt_semantic_ids=None,
-        prompt_phone_ids=None,
-        mel=None,
+        prompt_semantic_ids=torch.randint(0, 1024, (125,), device=device),
+        prompt_phone_ids=torch.randint(1, 300, (50,), device=device),
+        mel=torch.randn(1, 100, 500, device=device) / 2,
     )
 
 
+def load_vocoder(
+    checkpoint: Path, options: dict[str, Any], device: torch.device
+) -> tuple[SoVITSSynthesizer | SoVITSV5Synthesizer, dict[str, Any], tuple[int, ...]]:
+    """The synthesizer, the sampling that its decode takes and the numbers of sentences to time."""
+    version = options["version"]
+    kind = SoVITSV5Config if version in DEFAULT_FLOW_STEPS else SoVITSConfig
+    config = kind(**{name: value for name, value in options.items() if name in kind.__annotations__})
+    load: dict[str, Any] = {"device": device, "dtype": torch.float16}
+    if isinstance(config, SoVITSConfig):
+        synthesizer = SoVITSSynthesizer.from_directory(checkpoint, config, max_batch_size=max(SENTENCES), **load)
+        return synthesizer, {"noise_scale": 0.5}, SENTENCES
+    else:
+        guided = version == "v5dev"
+        cache = BlockCacheConfig(
+            mode="f1" if guided else "off",
+            threshold=CUDA_V5DEV_CACHE_THRESHOLD,
+            warmup_steps=CUDA_V5DEV_CACHE_WARMUP_STEPS,
+            downsample=4,
+        )
+        sampling: dict[str, Any] = {
+            "flow_steps": CUDA_V5DEV_FLOW_STEPS if guided else DEFAULT_FLOW_STEPS[version],
+            "guidance_rate": DEFAULT_GUIDANCE_RATES[version],
+            "block_cache_config": cache,
+        }
+        return (
+            SoVITSV5Synthesizer.from_directory(
+                checkpoint,
+                config,
+                max_batch_size=max(V5_SENTENCES),
+                guidance_rate=sampling["guidance_rate"],
+                block_cache_config=cache,
+                **load,
+            ),
+            sampling,
+            V5_SENTENCES,
+        )
+
+
 def time_path(checkpoint: Path, stream: torch.cuda.Stream) -> dict[str, Any]:
-    """Decode steps and, for V2 Pro and ProPlus, vocoder batches of sentences of 4.8 s."""
+    """Decode steps and vocoder batches of sentences of 4.8 s."""
     device = stream.device
     torch.cuda.reset_peak_memory_stats()
     decoder = Decoder(checkpoint, stream)
@@ -135,30 +188,21 @@ def time_path(checkpoint: Path, stream: torch.cuda.Stream) -> dict[str, Any]:
     result: dict[str, Any] = {"step_us": steps}
     del decoder, graph
     options = json.loads((checkpoint / "sovits" / "config.json").read_text(encoding="utf-8"))
-    if "upsample_rates" in options:
-        config = SoVITSConfig(
-            **{name: value for name, value in options.items() if name in SoVITSConfig.__annotations__}
+    vocoder, sampling, counts = load_vocoder(checkpoint, options, device)
+    voice, batches = random_voice(device), {}
+    for count in counts:
+        decode = functools.partial(
+            vocoder.decode,
+            [torch.randint(0, 1024, (SEMANTIC_TOKENS - index,), device=device) for index in range(count)],
+            [torch.randint(1, 300, (60,), device=device) for _ in range(count)],
+            [voice] * count,
+            speed=1.0,
+            generators=[torch.Generator(device=device).manual_seed(index) for index in range(count)],
+            **sampling,
         )
-        vocoder = SoVITSSynthesizer.from_directory(
-            checkpoint, config, device=device, dtype=torch.float16, max_batch_size=max(SENTENCES)
-        )
-        voice = random_voice(device)
-        batches = {}
-        for count in SENTENCES:
-            decode = functools.partial(
-                vocoder.decode,
-                [torch.randint(0, 1024, (SEMANTIC_TOKENS - index,), device=device) for index in range(count)],
-                [torch.randint(1, 300, (60,), device=device) for _ in range(count)],
-                [voice] * count,
-                speed=1.0,
-                noise_scale=0.5,
-                generators=[torch.Generator(device=device).manual_seed(index) for index in range(count)],
-            )
-            batches[count] = microseconds(stream, decode, 10)
-        print("  vocoder batch, us, by sentences:", batches, flush=True)
-        result["vocoder_us"] = batches
-    else:
-        pass
+        batches[count] = microseconds(stream, decode, 10)
+    print("  vocoder batch, us, by sentences:", batches, flush=True)
+    result["vocoder_us"] = batches
     result["peak_mib"] = torch.cuda.max_memory_allocated() >> 20
     return result
 
@@ -167,8 +211,8 @@ class Builder:
     """Compiles the variants of a sweep that the package does not ship, in parallel, into a folder of their own."""
 
     def __init__(self, folder: Path) -> None:
-        self.folder, self.nvrtc = folder, compile_kernels.load_nvrtc()
-        self.missing: dict[Path, dict[str, Any]] = {}
+        self.folder = folder
+        self.missing: dict[Path, compile_kernels.Variant] = {}
         loader: Any = cuda_kernels
         loader.load_module = functools.cache(self.load)
 
@@ -178,8 +222,7 @@ class Builder:
         if shipped.exists() or built.exists():
             return cuda_kernels.load_cubin(shipped if shipped.exists() else built)
         else:
-            variant = {"target": target.architecture, "file": file, "wgmma": wgmma, "defines": list(defines)}
-            self.missing[built] = variant
+            self.missing[built] = compile_kernels.Variant(target.architecture, file, wgmma, defines)
             raise LookupError(file)
 
     def prepare(self, uses: list[Callable[[], object]]) -> None:
@@ -196,12 +239,7 @@ class Builder:
             else:
                 print(f"compiling {len(self.missing)} kernels", flush=True)
             with ThreadPoolExecutor() as pool:
-                list(
-                    pool.map(
-                        lambda variant: compile_kernels.compile_variant(self.nvrtc, variant, self.folder),
-                        self.missing.values(),
-                    )
-                )
+                list(pool.map(compile_kernels.compile_variant, self.missing.values(), self.missing))
 
 
 def layouts(rows: int, target: cuda_kernels.Target) -> Iterator[decode_layers.Layout]:
@@ -305,6 +343,42 @@ def sweep_tiles(stream: torch.cuda.Stream, builder: Builder) -> list[dict[str, A
     return results
 
 
+def sweep_products(stream: torch.cuda.Stream, builder: Builder) -> list[dict[str, Any]]:
+    """The large products of a V5 block by the number of tiles of 64 frames, in every cut of WARP_CUTS."""
+    device, rows, row_tiles = stream.device, 16, 11
+    half = functools.partial(torch.randn, device=device, dtype=torch.float16)
+    source, out = (half(rows * row_tiles * sampler.TILE * 3072) for _ in range(2))
+    weight, vector = half(3072 * 1024) / 32, torch.ones(3072, device=device, dtype=torch.float16)
+    sums = torch.ones(rows * row_tiles * 64 * sampler.TILE * 2, device=device)
+    phases, null = torch.ones(2048, 32, 2, device=device), torch.zeros(1, device=device)
+    table = torch.tensor([[row_tiles * sampler.TILE, 0, 0, 0, 0, 0]] * rows, dtype=torch.int32, device=device)
+    shapes = {"qkv": sampler.QUERY_KEY_VALUE, "up": sampler.EXPAND, "down": sampler.REDUCE}
+    results, cases = [], []
+    for name, shape in shapes.items():
+        for tiles, cut in product((9, 33, 132), WARP_CUTS):
+            layout = sampler.WarpLayout(*cut)
+            listed = torch.tensor([tiles, *range(tiles)], dtype=torch.int32, device=device)
+            gated, scaled = ((vector if on else null) for on in (shape.finish == sampler.GATED, shape.normalized))
+            hidden = out if shape.finish == sampler.GATED else null
+            arguments = (source, weight, vector, out, hidden, gated, sums, 32, scaled, scaled, sums, listed, table)
+            grid = -(-tiles // layout.groups), shape.outputs // layout.outputs
+
+            def launch(shape=shape, layout=layout, grid=grid, arguments=arguments) -> None:
+                sampler.product_kernel(shape, layout)(grid, *arguments, phases, row_tiles, 1.0)
+
+            cases.append((name, tiles, cut, launch))
+    builder.prepare([launch for *_, launch in cases])
+    for name, tiles, cut, launch in cases:
+        try:
+            time = microseconds(stream, launch, 50)
+        except RuntimeError as error:
+            print(f"  {name} {tiles:3d} tiles {cut}: {error}", flush=True)
+        else:
+            print(f"  {name} {tiles:3d} tiles {cut}: {time} us", flush=True)
+            results.append({"product": name, "tiles": tiles, "cut": cut, "us": time})
+    return results
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", default="v2ProPlus", choices=("v2Pro", "v2ProPlus", "v5turbo", "v5dev"))
@@ -335,10 +409,12 @@ def main() -> None:
         if options.sweep:
             builder = Builder(Path(folder))
             report["layouts"] = sweep_layouts(checkpoint, stream, builder)
-            if not target.wgmma:
-                report["tiles"] = sweep_tiles(stream, builder)
-            else:
+            if target.wgmma:
                 pass
+            elif options.model in DEFAULT_FLOW_STEPS:
+                report["products"] = sweep_products(stream, builder)
+            else:
+                report["tiles"] = sweep_tiles(stream, builder)
         else:
             pass
     options.output.write_text(json.dumps(report, indent=1), encoding="utf-8")
