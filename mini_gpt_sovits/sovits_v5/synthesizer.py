@@ -57,7 +57,7 @@ from mini_gpt_sovits.sovits_v5.chunking import (
 )
 from mini_gpt_sovits.sovits_v5.content import FeatureChain, FeatureChainGraph
 from mini_gpt_sovits.sovits_v5.dit import TEXT_CHANNELS, DiTBlockGraph
-from mini_gpt_sovits.sovits_v5.mel import MEL_CHANNELS, MEL_RANGE, denormalize_mel
+from mini_gpt_sovits.sovits_v5.mel import MEL_CHANNELS, denormalize_mel
 from mini_gpt_sovits.sovits_v5.sampler import FlowSampler, Schedule, Voice
 from mini_gpt_sovits.sovits_v5.vocoder import VocoderConfig
 from mini_gpt_sovits.utils.cuda_kernels import supports_cuda_kernels
@@ -231,7 +231,6 @@ class SoVITSV5Synthesizer(SemanticCodec):
         for block in self.cfm.estimator.transformer_blocks:
             # note (XXXXRT666): the sampler has its own copies of these weights.
             del block.attn, block.ff
-        self.vocoder.absorb_affine(*MEL_RANGE)
         self.vocoder.half()
         long_frames = LONG_CONTENT_CAPACITY[0] * V5_FEATURE_FRAME_STRIDE
         self.vocoder.capture_waveforms((*WAVEFORM_FRAME_CAPACITIES, long_frames), max_batch_size=max_batch_size)
@@ -462,20 +461,18 @@ class SoVITSV5Synthesizer(SemanticCodec):
                 )
         else:
             reference_features, reference_mel = (torch.cat(parts) for parts in list(zip(*conditions))[2:])
-            mel = denormalize_mel(
-                synthesize_mel(
-                    self.cfm,
-                    reference_features,
-                    target_features,
-                    reference_mel,
-                    flow_steps=flow_steps,
-                    guidance_rate=guidance_rate,
-                    target_lengths=target_lengths,
-                    generators=[generators[i] for i in order],
-                    block_cache_config=block_cache_config,
-                )
+            mel = synthesize_mel(
+                self.cfm,
+                reference_features,
+                target_features,
+                reference_mel,
+                flow_steps=flow_steps,
+                guidance_rate=guidance_rate,
+                target_lengths=target_lengths,
+                generators=[generators[i] for i in order],
+                block_cache_config=block_cache_config,
             )
-        waveforms = self.vocoder(mel, None, mel_lengths).float()
+        waveforms = self.vocoder(denormalize_mel(mel), None, mel_lengths).float()
         return [
             waveforms[row, 0, : target_lengths[row] * self.samples_per_frame]
             for row in sorted(range(len(order)), key=order.__getitem__)

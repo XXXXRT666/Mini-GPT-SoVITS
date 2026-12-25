@@ -343,13 +343,6 @@ class Generator(nn.Module):
         self.uses_channels_last = True
 
     @torch.no_grad()
-    def absorb_affine(self, scale: float, shift: float) -> None:
-        """Take x where the generator took scale * x + shift. FP16 keeps 8 to 13 dB more of a V5 mel in its [-1, 1] range than as a log mel."""
-        assert self.conv_pre.bias is not None
-        self.conv_pre.bias.data += shift * self.conv_pre.weight.sum((1, 2))
-        self.conv_pre.weight.data *= scale
-
-    @torch.no_grad()
     def capture_waveforms(self, frame_capacities: tuple[int, ...], *, max_batch_size: int = 1) -> None:
         """Share a graph pool across short waveforms of up to max_batch_size rows, in ascending capacity."""
         weight = self.conv_pre.weight
