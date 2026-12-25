@@ -10,18 +10,19 @@ import torch
 import torch.nn.functional as F
 
 from mini_gpt_sovits import nn
-from mini_gpt_sovits.sovits.conv import WarpTile, pack_tiles, pack_weight, upsampling_weight, warp_window
-from mini_gpt_sovits.sovits_v5 import dit, sampler
-from mini_gpt_sovits.t2s.decode_layers import MAX_DECODE_LAYER_ROWS, Layout, kernel_defines, layout
-from mini_gpt_sovits.utils.compile_kernels import compile_job, compile_jobs, find_nvrtc, listed_variants
-from mini_gpt_sovits.utils.cuda_kernels import (
-    PACKAGE,
+from mini_gpt_sovits.cuda_kernels import compiler
+from mini_gpt_sovits.cuda_kernels.compiler import compile_job, compile_jobs, find_nvrtc, listed_variants
+from mini_gpt_sovits.cuda_kernels.launcher import (
+    KERNELS,
     TARGETS,
     Target,
     kernel_target,
     pack_fragments,
     supports_cuda_kernels,
 )
+from mini_gpt_sovits.sovits.conv import WarpTile, pack_tiles, pack_weight, upsampling_weight, warp_window
+from mini_gpt_sovits.sovits_v5 import dit, sampler
+from mini_gpt_sovits.t2s.decode_layers import MAX_DECODE_LAYER_ROWS, Layout, kernel_defines, layout
 
 
 @pytest.mark.parametrize(("stride", "size"), [(10, 16), (8, 16), (2, 2), (2, 8)])
@@ -71,7 +72,7 @@ def test_pack_tiles_holds_the_units_of_pack_weight() -> None:
 @pytest.mark.parametrize("target", TARGETS.values(), ids=lambda target: target.architecture)
 def test_decode_layouts_follow_the_number_of_processors(target: Target) -> None:
     """No block has more rows than the batch needs, and every kernel they take is listed."""
-    alike = target.architecture, "t2s/decode.cu"
+    alike = target.architecture, "decode.cu"
     listed = {variant.defines for variant in listed_variants() if (variant.target, variant.file) == alike}
     for processors, rows in itertools.product(range(1, 257), range(1, MAX_DECODE_LAYER_ROWS + 1)):
         cut = layout(rows, target, processors)
@@ -110,8 +111,23 @@ def test_listed_kernels_have_a_source_and_a_target() -> None:
     variants = listed_variants()
     assert variants == sorted(set(variants))
     assert {variant.target for variant in variants} == {target.architecture for target in TARGETS.values()}
-    with_kernels = (path for path in PACKAGE.rglob("*.cu") if "\nSHARED(" in path.read_text("utf-8"))
-    assert {variant.file for variant in variants} == {path.relative_to(PACKAGE).as_posix() for path in with_kernels}
+    with_kernels = (path for path in KERNELS.glob("*.cu") if "\nSHARED(" in path.read_text("utf-8"))
+    assert {variant.file for variant in variants} == {path.name for path in with_kernels}
+
+
+@pytest.mark.parametrize(
+    ("capabilities", "expected"),
+    [([(8, 9), (12, 0)], {"sm_80", "sm_120"}), ([(7, 5)], set()), ([], {"sm_80", "sm_90a", "sm_120"})],
+)
+def test_installing_compiles_for_the_gpus_of_the_machine(
+    monkeypatch: pytest.MonkeyPatch, capabilities: list[tuple[int, int]], expected: set[str]
+) -> None:
+    compiled: list[compiler.Variant] = []
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: len(capabilities))
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index: capabilities[index])
+    monkeypatch.setattr(compiler, "compile_missing", compiled.extend)
+    compiler.compile_for_machine()
+    assert {variant.target for variant in compiled} == expected
 
 
 def test_every_kernel_file_compiles(tmp_path: Path) -> None:

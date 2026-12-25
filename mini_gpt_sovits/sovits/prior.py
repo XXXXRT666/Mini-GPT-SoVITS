@@ -12,9 +12,9 @@ import torch
 import torch.nn.functional as F
 
 from mini_gpt_sovits import nn
+from mini_gpt_sovits.cuda_kernels.launcher import Kernel, kernel_target
 from mini_gpt_sovits.sovits.config import SEMANTIC_FRAME_STRIDE
 from mini_gpt_sovits.sovits.conv import Convolution, Tile, weight_and_bias
-from mini_gpt_sovits.utils.cuda_kernels import Kernel, kernel_target
 
 
 if TYPE_CHECKING:
@@ -45,7 +45,7 @@ FUSE_TILE = Tile(1, 1, channel_tiles=6, ahead=11, ring=4)
 
 @functools.cache
 def attention_kernel(name: str, *defines: str) -> Kernel:
-    return Kernel("sovits/attention.cu", name, *defines)
+    return Kernel("attention.cu", name, *defines)
 
 
 def fp16(tensor: torch.Tensor) -> torch.Tensor:

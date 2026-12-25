@@ -18,6 +18,7 @@ from mini_gpt_sovits.config import (
     CUDA_V5DEV_FLOW_STEPS,
     DEFAULT_FLOW_STEPS,
 )
+from mini_gpt_sovits.cuda_kernels.launcher import supports_cuda_kernels
 from mini_gpt_sovits.frontend.symbols import SYMBOLS
 from mini_gpt_sovits.platform import current_platform
 from mini_gpt_sovits.sovits.config import (
@@ -60,7 +61,6 @@ from mini_gpt_sovits.sovits_v5.dit import TEXT_CHANNELS, DiTBlockGraph
 from mini_gpt_sovits.sovits_v5.mel import MEL_CHANNELS, denormalize_mel
 from mini_gpt_sovits.sovits_v5.sampler import FlowSampler, Schedule, Voice
 from mini_gpt_sovits.sovits_v5.vocoder import VocoderConfig
-from mini_gpt_sovits.utils.cuda_kernels import supports_cuda_kernels
 from mini_gpt_sovits.utils.lru_cache import TensorLruCache
 
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Compile CUDA C++ with NVRTC. compile_kernels.py runs this file as a program of its own, several at a time, so it needs only the standard library."""
+"""Compile CUDA C++ with NVRTC. compiler.py runs this file as a program of its own, several at a time, so it needs only the standard library."""
 
 import ctypes
 import json

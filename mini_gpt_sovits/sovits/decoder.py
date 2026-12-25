@@ -11,6 +11,7 @@ import torch
 import torch.nn.functional as F
 
 from mini_gpt_sovits import nn
+from mini_gpt_sovits.cuda_kernels.launcher import supports_cuda_kernels
 from mini_gpt_sovits.platform import current_platform
 from mini_gpt_sovits.sovits.conv import WaveformChain
 from mini_gpt_sovits.sovits.waveform import (
@@ -26,7 +27,6 @@ from mini_gpt_sovits.utils.channels_last_conv import (
     channels_last_conv_transpose1d,
     channels_last_weight,
 )
-from mini_gpt_sovits.utils.cuda_kernels import supports_cuda_kernels
 
 
 FLOW_COUNT = 4

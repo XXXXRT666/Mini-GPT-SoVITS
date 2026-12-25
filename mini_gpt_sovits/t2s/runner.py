@@ -13,6 +13,7 @@ from itertools import product
 import numpy as np
 import torch
 
+from mini_gpt_sovits.cuda_kernels.launcher import supports_cuda_kernels
 from mini_gpt_sovits.platform import current_platform
 from mini_gpt_sovits.t2s.decode_kernels import (
     DECODE_BURST_STEPS,
@@ -41,7 +42,6 @@ from mini_gpt_sovits.t2s.model import GPTSoVITSTextToSemanticModel
 from mini_gpt_sovits.t2s.murmur_hash import multinomial_with_seed
 from mini_gpt_sovits.t2s.row_graphs import RowGraphs
 from mini_gpt_sovits.t2s.top_k import SEMANTIC_VOCAB_SIZE, draw_top_k
-from mini_gpt_sovits.utils.cuda_kernels import supports_cuda_kernels
 
 
 # note (XXXXRT666): temperatures are floored at this so a zero temperature still divides

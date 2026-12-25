@@ -12,9 +12,9 @@ from dataclasses import dataclass
 
 import torch
 
+from mini_gpt_sovits.cuda_kernels.launcher import Kernel, Target, kernel_target, pack_fragments, processor_count
 from mini_gpt_sovits.t2s.kv_pool import KVPool
 from mini_gpt_sovits.t2s.model import GPTSoVITSTextToSemanticModel
-from mini_gpt_sovits.utils.cuda_kernels import Kernel, Target, kernel_target, pack_fragments, processor_count
 
 
 HEADS, HEAD_DIM, WIDTH, HIDDEN_UNITS = 16, 32, 512, 2048
@@ -85,12 +85,12 @@ def supports_decode_layers(model: GPTSoVITSTextToSemanticModel) -> bool:
 
 @functools.cache
 def decode_kernel(name: str, *defines: str) -> Kernel:
-    return Kernel("t2s/decode.cu", name, *defines)
+    return Kernel("decode.cu", name, *defines)
 
 
 @functools.cache
 def sample_kernel() -> Kernel:
-    return Kernel("t2s/sample.cu", "sample")
+    return Kernel("sample.cu", "sample")
 
 
 def pack_together(*layers: torch.nn.Linear) -> tuple[torch.Tensor, ...]:

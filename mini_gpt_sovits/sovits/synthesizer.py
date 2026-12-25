@@ -13,6 +13,7 @@ from safetensors.torch import load_file
 from torch.nn.utils.rnn import pad_sequence
 
 from mini_gpt_sovits import nn
+from mini_gpt_sovits.cuda_kernels.launcher import supports_cuda_kernels
 from mini_gpt_sovits.frontend.symbols import SYMBOLS
 from mini_gpt_sovits.sovits.config import (
     SEMANTIC_FRAME_STRIDE,
@@ -33,7 +34,6 @@ from mini_gpt_sovits.sovits.text_encoder import (
     speed_adjusted_lengths,
 )
 from mini_gpt_sovits.utils.channels_last_conv import is_channels_last_conv_device
-from mini_gpt_sovits.utils.cuda_kernels import supports_cuda_kernels
 from mini_gpt_sovits.utils.lru_cache import TensorLruCache
 
 

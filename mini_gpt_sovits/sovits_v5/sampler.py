@@ -14,6 +14,7 @@ from typing import ClassVar
 import torch
 import torch.nn.functional as F
 
+from mini_gpt_sovits.cuda_kernels.launcher import Kernel, kernel_target, pack_fragments, processor_count
 from mini_gpt_sovits.sovits.synthesizer import sample_noise
 from mini_gpt_sovits.sovits_v5.block_cache import BlockCacheConfig
 from mini_gpt_sovits.sovits_v5.dit import (
@@ -33,11 +34,10 @@ from mini_gpt_sovits.sovits_v5.dit_embeddings import (
     TextEmbedding,
 )
 from mini_gpt_sovits.sovits_v5.mel import MEL_CHANNELS
-from mini_gpt_sovits.utils.cuda_kernels import Kernel, kernel_target, pack_fragments, processor_count
 from mini_gpt_sovits.utils.lru_cache import TensorLruCache
 
 
-SOURCE = "sovits_v5/dit.cu"
+SOURCE = "dit.cu"
 TILE = 64
 REFERENCE_FRAMES = 500
 CHUNK_FRAMES = 640

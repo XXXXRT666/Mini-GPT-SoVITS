@@ -37,6 +37,8 @@ uv 将安装 PyTorch 的 CUDA 13.2 版本，要求 NVIDIA 驱动支持 CUDA 13.0
 pip install -e . --extra-index-url https://download.pytorch.org/whl/cu132
 ```
 
+安装时还会为本机的显卡编译 CUDA 核：先下载 44 MB 的头文件，编译在 8 个 CPU 核上约需 10–20 秒。编译在单独的构建环境中进行，其中会再装一份 PyTorch；如果已经装好 PyTorch 和 setuptools，可加上 `--no-build-isolation` 直接使用。
+
 `jieba_fast` 与 `opencc` 需从源码编译，因此在 Windows 上需预先安装 Microsoft C++ Build Tools 和 CMake。
 
 在 Linux 上使用 SM80 或 SM90 GPU 时，可安装 `fa3` 扩展，为 BERT 和 V5 的 flow 模型启用 FlashAttention-3。该扩展从同一软件源安装 PyTorch 发布的 flash-attn-3 wheel：
@@ -153,5 +155,5 @@ mini-gpt-sovits --model my-voice
 
 - `--torch-compile` 使用 torch.compile 编译解码器末尾的 LayerNorm 和 top-p 采样器。在 H100 上，该选项使 top-p 请求提速 2–9%，默认采样提速不足 3%，但会使启动时间增加 4–6 秒，因此默认关闭。
 - 若 Triton 编译失败，可设置 `MINI_GPT_SOVITS_DISABLE_TRITON=1` 改用纯 PyTorch 实现，但速度会下降数倍。
-- 在 RTX 30、40、50 系以及 A100、H100、H200 上，T2S 模型的大部分计算以及所有 SoVITS 模型使用 `.cu` 文件中的 CUDA 核。这些核基于 [CUTLASS](https://github.com/NVIDIA/cutlass) 编写。首次启动时，程序会下载它的头文件（44 MB），用 PyTorch 自带的编译器编译当前显卡所需的核（8 个 CPU 核约需 10–20 秒），并保存在 `mini_gpt_sovits/cubin`；Windows 整合包已包含编译好的核。若编译或加载失败，可设置 `MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS=1` 改用 Triton 实现，其他显卡默认使用该实现。`python packaging/compile_kernels.py` 可提前编译所有显卡的核。`python packaging/tune_kernels.py` 可在当前显卡上测量两种实现的耗时。
+- 在 RTX 30、40、50 系以及 A100、H100、H200 上，T2S 模型的大部分计算以及所有 SoVITS 模型使用 `mini_gpt_sovits/cuda_kernels` 中的 CUDA 核。这些核基于 [CUTLASS](https://github.com/NVIDIA/cutlass) 编写。`setup.py` 会下载它的头文件（44 MB），用 PyTorch 自带的编译器编译；机器上没有显卡时，会编译所有支持的显卡的核。如果之后缺少某些核（例如换了显卡），服务会在用到时编译。Windows 整合包已包含编译好的核。若编译或加载失败，可设置 `MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS=1` 改用 Triton 实现，其他显卡默认使用该实现。`python packaging/compile_kernels.py` 可提前编译所有显卡的核。`python packaging/tune_kernels.py` 可在当前显卡上测量两种实现的耗时。
 - 通过 `pip install -e .[test]` 安装测试依赖后运行 `pytest`，即可执行 CPU 单元测试；在 macOS 上仅执行启动器相关测试。

@@ -37,6 +37,8 @@ uv installs the CUDA 13.2 build of PyTorch, which requires an NVIDIA driver that
 pip install -e . --extra-index-url https://download.pytorch.org/whl/cu132
 ```
 
+The installation also compiles the CUDA kernels for the GPUs in your machine, which takes 10–20 s on 8 CPU cores after a 44 MB download. The build has an environment of its own with PyTorch in it; add `--no-build-isolation` to use the PyTorch and setuptools you have already installed.
+
 `jieba_fast` and `opencc` are compiled from source, so Windows requires the Microsoft C++ Build Tools and CMake.
 
 On Linux with an SM80 or SM90 GPU, the `fa3` extra enables FlashAttention-3 for BERT and the V5 flow model. It installs the flash-attn-3 wheel published by PyTorch from the same index:
@@ -153,5 +155,5 @@ End to end:
 
 - `--torch-compile` compiles the decoder's final LayerNorm and the top-p sampler with torch.compile. On an H100 it speeds up top-p requests by 2–9% and default sampling by less than 3%, but adds 4–6 s to startup, so it is disabled by default.
 - If Triton fails to compile, set `MINI_GPT_SOVITS_DISABLE_TRITON=1` to use the pure PyTorch implementation, which is several times slower.
-- On GeForce RTX 30, 40 and 50 series, A100, H100 and H200 GPUs, most of the text-to-semantic model and all SoVITS models run on the CUDA kernels in the `.cu` files. They are written with [CUTLASS](https://github.com/NVIDIA/cutlass). The first start downloads its headers (44 MB) and compiles the kernels for your GPU with the compiler that comes with PyTorch, which takes 10–20 s on 8 CPU cores, and keeps them in `mini_gpt_sovits/cubin`; the Windows package ships them compiled. If they fail to compile or load, set `MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS=1` to use the Triton path, as every other GPU does. `python packaging/compile_kernels.py` compiles them for every GPU ahead of time. `python packaging/tune_kernels.py` times both paths on your GPU.
+- On GeForce RTX 30, 40 and 50 series, A100, H100 and H200 GPUs, most of the text-to-semantic model and all SoVITS models run on the CUDA kernels in `mini_gpt_sovits/cuda_kernels`. They are written with [CUTLASS](https://github.com/NVIDIA/cutlass). `setup.py` downloads its headers (44 MB) and compiles the kernels with the compiler that comes with PyTorch; without a GPU it compiles them for every supported one. Kernels that are still missing, such as after changing the GPU, are compiled when the server needs them. The Windows package ships them compiled. If they fail to compile or load, set `MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS=1` to use the Triton path, as every other GPU does. `python packaging/compile_kernels.py` compiles them for every GPU ahead of time. `python packaging/tune_kernels.py` times both paths on your GPU.
 - After `pip install -e .[test]`, `pytest` runs the CPU unit tests; on macOS it runs only the launcher tests.

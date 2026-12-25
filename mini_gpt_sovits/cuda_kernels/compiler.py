@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Compile .cu files with the NVRTC that comes with PyTorch and the headers of CUTLASS, which are downloaded when there is something to compile. The server compiles the kernels of its GPU the first time it needs them and keeps them in cubin/; packaging/compile_kernels.py does so ahead of time for every GPU."""
+"""Compile .cu files with the NVRTC that comes with PyTorch and the headers of CUTLASS, which are downloaded when there is something to compile. setup.py compiles the kernels of the GPUs in this machine into cubin/ when PyTorch is there to build with; otherwise the server does so the first time it needs them. packaging/compile_kernels.py compiles them for every GPU."""
 
 from __future__ import annotations
 
@@ -20,11 +20,11 @@ from pathlib import Path
 
 import torch
 
-from mini_gpt_sovits.utils import nvrtc
-from mini_gpt_sovits.utils.cuda_kernels import CUBINS, PACKAGE, TARGETS, Target, cubin_path, module_source
+from mini_gpt_sovits.cuda_kernels import nvrtc
+from mini_gpt_sovits.cuda_kernels.launcher import CUBINS, KERNELS, TARGETS, Target, cubin_path, module_source
 
 
-VARIANTS = CUBINS / "kernels.json"
+VARIANTS = KERNELS / "kernels.json"
 # note (XXXXRT666): CUTLASS has functions without __device__, which NVRTC takes only with -default-device.
 OPTIONS = ("-std=c++17", "--use_fast_math", "-default-device", "-diag-suppress=177,20283")
 CUTLASS_VERSION = "4.8.1"
@@ -116,7 +116,7 @@ def header_folders() -> tuple[Path, ...]:
     if libraries is None:
         raise FileNotFoundError("compiling the CUDA kernels needs the nvidia-cuda-cccl package")
     else:
-        return PACKAGE, fetch_cutlass(), libraries, libraries.parent
+        return KERNELS, fetch_cutlass(), libraries, libraries.parent
 
 
 def compile_job(variant: Variant, path: Path | None = None) -> nvrtc.Job:
@@ -153,6 +153,7 @@ def compile_missing(variants: list[Variant]) -> None:
         return
     else:
         logger.info("Compiling %d CUDA kernels into %s; later starts reuse them", len(missing), CUBINS)
+    CUBINS.mkdir(exist_ok=True)
     start = time.perf_counter()
     compile_jobs([compile_job(variant) for variant in missing])
     logger.info("Compiled %d CUDA kernels in %.1f s", len(missing), time.perf_counter() - start)
@@ -162,3 +163,20 @@ def compile_file(wanted: Variant) -> None:
     """The wanted variant and, since they will be needed next, all listed ones of the same file for the same GPUs."""
     alike = [variant for variant in listed_variants() if (variant.target, variant.file) == (wanted.target, wanted.file)]
     compile_missing(sorted({wanted, *alike}))
+
+
+def compile_for_machine() -> None:
+    """All listed variants for the GPUs of this machine. Without any, such as when a package is built for others, for every GPU that has kernels."""
+    majors = {torch.cuda.get_device_capability(index)[0] for index in range(torch.cuda.device_count())}
+    architectures = {target.architecture for major, target in TARGETS.items() if not majors or major in majors}
+    compile_missing([variant for variant in listed_variants() if variant.target in architectures])
+
+
+def delete_outdated() -> None:
+    """The cubins of older sources."""
+    current = {variant.path for variant in listed_variants()}
+    for path in CUBINS.glob("*.cubin"):
+        if path not in current:
+            path.unlink()
+        else:
+            pass

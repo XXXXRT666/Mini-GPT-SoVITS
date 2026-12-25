@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The V5 flow conditioning as one chain of launches (sovits/conv.cu, sovits/attention.cu)."""
+"""The V5 flow conditioning as one chain of launches (conv.cu, attention.cu)."""
 
 from __future__ import annotations
 

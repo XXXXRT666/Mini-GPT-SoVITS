@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""CUDA C++ kernels (.cu), compiled once into cubin/ and launched on the current stream, with programmatic dependent launch where the GPU has it."""
+"""The CUDA C++ kernels (.cu) of this folder, compiled once into cubin/ and launched on the current stream, with programmatic dependent launch where the GPU has it."""
 
 from __future__ import annotations
 
@@ -14,16 +14,16 @@ from pathlib import Path
 import torch
 
 from mini_gpt_sovits.platform import current_platform
-lazy from mini_gpt_sovits.utils import compile_kernels
+lazy from mini_gpt_sovits.cuda_kernels import compiler
 
 
 MAX_DYNAMIC_SHARED_BYTES = 8  # CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES
 PROGRAMMATIC_STREAM_SERIALIZATION = 6  # CU_LAUNCH_ATTRIBUTE_PROGRAMMATIC_STREAM_SERIALIZATION
 DRIVER = "nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1"
-PACKAGE = Path(__file__).parents[1]
-CUBINS = PACKAGE / "cubin"
+KERNELS = Path(__file__).parent
+CUBINS = KERNELS / "cubin"
 NULL = ctypes.c_void_p(0)
-SHARED_SOURCES = {name: ("sovits/strips.cu",) for name in ("sovits/conv.cu", "sovits/resblock.cu", "sovits_v5/dit.cu")}
+SHARED_SOURCES = {name: ("strips.cu",) for name in ("conv.cu", "resblock.cu", "dit.cu")}
 
 
 @dataclass(frozen=True)
@@ -105,7 +105,7 @@ def check(status: int, what: str) -> None:
 
 @functools.cache
 def read_source(file: str) -> str:
-    return (PACKAGE / file).read_text(encoding="utf-8")
+    return (KERNELS / file).read_text(encoding="utf-8")
 
 
 def module_source(target: Target, file: str, wgmma: int, defines: tuple[str, ...]) -> str:
@@ -113,10 +113,10 @@ def module_source(target: Target, file: str, wgmma: int, defines: tuple[str, ...
     # note (XXXXRT666): NVRTC keeps what comes before nv_hdrstop for the next kernels, as the headers take seconds to read. The macros of a variant follow them, since template parameters there have names like C. #line makes the compiler report positions in the file itself.
     macros = (macro.replace("=", " ", 1) for macro in (f"DEPENDENT={int(target.dependent)}", *defines))
     parts = (
-        '#include "utils/prelude.cu"',
+        '#include "prelude.cu"',
         "#pragma nv_hdrstop",
         f"#define WGMMA {wgmma}",
-        read_source("sovits/wgmma.cu") if wgmma else "",
+        read_source("wgmma.cu") if wgmma else "",
         *map(read_source, SHARED_SOURCES.get(file, ())),
         *(f"#define {macro}" for macro in macros),
         f'#line 1 "{file}"',
@@ -127,7 +127,7 @@ def module_source(target: Target, file: str, wgmma: int, defines: tuple[str, ...
 
 def cubin_path(target: Target, file: str, wgmma: int, defines: tuple[str, ...]) -> Path:
     """Where a compiled variant lives. The name covers the source, so an edited .cu never runs an old cubin."""
-    parts = target.architecture, read_source("utils/prelude.cu"), module_source(target, file, wgmma, defines)
+    parts = target.architecture, read_source("prelude.cu"), module_source(target, file, wgmma, defines)
     digest = hashlib.sha256("\0".join(parts).encode()).hexdigest()
     return CUBINS / f"{Path(file).stem}-{target.architecture}-{digest[:12]}.cubin"
 
@@ -143,14 +143,14 @@ def load_cubin(path: Path) -> tuple[ctypes.c_void_p, bytes]:
 def load_module(target: Target, file: str, wgmma: int, defines: tuple[str, ...]) -> tuple[ctypes.c_void_p, bytes]:
     path = cubin_path(target, file, wgmma, defines)
     if not path.exists():
-        compile_kernels.compile_file(compile_kernels.Variant(target.architecture, file, wgmma, defines))
+        compiler.compile_file(compiler.Variant(target.architecture, file, wgmma, defines))
     else:
         pass
     return load_cubin(path)
 
 
 class Kernel:
-    """The kernel `name` of a .cu file, given relative to the package, for one set of macros. wgmma is the number of output channels of its asynchronous multiplies."""
+    """The kernel `name` of a .cu file for one set of macros. wgmma is the number of output channels of its asynchronous multiplies."""
 
     def __init__(self, file: str, name: str, *defines: str, threads: int = 256, wgmma: int = 0) -> None:
         driver = cuda_driver()

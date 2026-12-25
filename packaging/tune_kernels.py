@@ -24,6 +24,7 @@ from mini_gpt_sovits.config import (
     DEFAULT_FLOW_STEPS,
     DEFAULT_GUIDANCE_RATES,
 )
+from mini_gpt_sovits.cuda_kernels import compiler, launcher
 from mini_gpt_sovits.hf_config import GPTSoVITSConfig
 from mini_gpt_sovits.sovits.config import SoVITSConfig
 from mini_gpt_sovits.sovits.conv import Convolution, ResidualPairs, WarpTile, WarpWindow
@@ -34,7 +35,6 @@ from mini_gpt_sovits.sovits_v5.synthesizer import SoVITSV5Config, SoVITSV5Synthe
 from mini_gpt_sovits.t2s import decode_layers, runner
 from mini_gpt_sovits.t2s.kv_pool import KVPool
 from mini_gpt_sovits.t2s.model import GPTSoVITSTextToSemanticModel
-from mini_gpt_sovits.utils import compile_kernels, cuda_kernels
 
 
 ROWS = (1, 2, 4, 8, 16, 32, 64)
@@ -211,17 +211,17 @@ class Builder:
 
     def __init__(self, folder: Path) -> None:
         self.folder = folder
-        self.missing: dict[Path, compile_kernels.Variant] = {}
-        loader: Any = cuda_kernels
+        self.missing: dict[Path, compiler.Variant] = {}
+        loader: Any = launcher
         loader.load_module = functools.cache(self.load)
 
-    def load(self, target: cuda_kernels.Target, file: str, wgmma: int, defines: tuple[str, ...]) -> tuple[Any, bytes]:
-        shipped = cuda_kernels.cubin_path(target, file, wgmma, defines)
+    def load(self, target: launcher.Target, file: str, wgmma: int, defines: tuple[str, ...]) -> tuple[Any, bytes]:
+        shipped = launcher.cubin_path(target, file, wgmma, defines)
         built = self.folder / shipped.name
         if shipped.exists() or built.exists():
-            return cuda_kernels.load_cubin(shipped if shipped.exists() else built)
+            return launcher.load_cubin(shipped if shipped.exists() else built)
         else:
-            self.missing[built] = compile_kernels.Variant(target.architecture, file, wgmma, defines)
+            self.missing[built] = compiler.Variant(target.architecture, file, wgmma, defines)
             raise LookupError(file)
 
     def prepare(self, uses: list[Callable[[], object]]) -> None:
@@ -237,11 +237,11 @@ class Builder:
                 return
             else:
                 print(f"compiling {len(self.missing)} kernels", flush=True)
-            jobs = [compile_kernels.compile_job(variant, path) for path, variant in self.missing.items()]
-            compile_kernels.compile_jobs(jobs)
+            jobs = [compiler.compile_job(variant, path) for path, variant in self.missing.items()]
+            compiler.compile_jobs(jobs)
 
 
-def layouts(rows: int, target: cuda_kernels.Target) -> Iterator[decode_layers.Layout]:
+def layouts(rows: int, target: launcher.Target) -> Iterator[decode_layers.Layout]:
     """Layouts whose attention block fits in shared memory; only targets with dependent launch have a window."""
     for head_rows, groups, units in product((1, 2, 4, 8), (1, 2), (32, 64)):
         if head_rows > max(rows, 1) or 8 * groups > max(rows, 8):
@@ -384,11 +384,11 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=Path("kernel_times.json"))
     options = parser.parse_args()
     device = torch.device("cuda", torch.cuda.current_device())
-    properties, target = torch.cuda.get_device_properties(device), cuda_kernels.kernel_target(device)
+    properties, target = torch.cuda.get_device_properties(device), launcher.kernel_target(device)
     report: dict[str, Any] = {
         "gpu": properties.name,
         "capability": list(torch.cuda.get_device_capability(device)),
-        "processors": cuda_kernels.processor_count(device),
+        "processors": launcher.processor_count(device),
         "memory_gib": round(properties.total_memory / (1 << 30), 1),
         "target": target.architecture,
         "torch": torch.__version__,

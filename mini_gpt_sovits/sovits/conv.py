@@ -12,7 +12,7 @@ import torch
 import torch.nn.functional as F
 
 from mini_gpt_sovits import nn
-from mini_gpt_sovits.utils.cuda_kernels import NULL, Kernel, kernel_target, pack_fragments
+from mini_gpt_sovits.cuda_kernels.launcher import NULL, Kernel, kernel_target, pack_fragments
 
 
 if TYPE_CHECKING:
@@ -215,7 +215,7 @@ class Convolution:
             **tile.defines,
         }
         self.kernel = Kernel(
-            "sovits/conv.cu",
+            "conv.cu",
             "conv",
             *(f"{name}={value}" for name, value in options.items()),
             threads=tile.threads,
@@ -293,7 +293,7 @@ class ResidualPairs:
             **window.defines,
         }
         self.kernel = Kernel(
-            "sovits/resblock.cu",
+            "resblock.cu",
             "resblock",
             *(f"{name}={value}" for name, value in options.items()),
             threads=window.threads,

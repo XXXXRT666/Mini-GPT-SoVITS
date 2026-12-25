@@ -4,6 +4,7 @@
 import pytest
 import torch
 
+from mini_gpt_sovits.cuda_kernels.launcher import pack_fragments
 from mini_gpt_sovits.sovits_v5.dit import TEXT_CHANNELS
 from mini_gpt_sovits.sovits_v5.dit_embeddings import TextEmbedding
 from mini_gpt_sovits.sovits_v5.sampler import (
@@ -21,7 +22,6 @@ from mini_gpt_sovits.sovits_v5.sampler import (
     embed_text,
     tiled,
 )
-from mini_gpt_sovits.utils.cuda_kernels import pack_fragments
 
 
 SHAPES = ATTENTION_OUT, ENTER, EXPAND, LEAVE, QUERY_KEY_VALUE, QUERY_KEY_VALUE_FP8, REDUCE

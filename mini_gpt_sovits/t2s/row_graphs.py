@@ -15,9 +15,9 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
+from mini_gpt_sovits.cuda_kernels.launcher import Kernel
 from mini_gpt_sovits.t2s.decode_kernels import DECODE_BURST_STEPS
 from mini_gpt_sovits.t2s.decode_layers import sample_kernel
-from mini_gpt_sovits.utils.cuda_kernels import Kernel
 
 
 if TYPE_CHECKING:
@@ -33,7 +33,7 @@ BURST_STEPS = (1, 3, DECODE_BURST_STEPS)
 
 @functools.cache
 def rows_kernel(name: str) -> Kernel:
-    return Kernel("t2s/rows.cu", name)
+    return Kernel("rows.cu", name)
 
 
 class HostRound:

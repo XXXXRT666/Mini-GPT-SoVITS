@@ -11,7 +11,7 @@ using ::cuda::std::int16_t, ::cuda::std::int32_t, ::cuda::std::int64_t,
 #include <cute/arch/mma_sm80.hpp>
 #include <cutlass/array.h> // which cutlass/arch/barrier.h needs before it
 #include <cutlass/half.h>
-#if __CUDA_ARCH__ == 900 // for sovits/wgmma.cu
+#if __CUDA_ARCH__ == 900 // for wgmma.cu
 #include <cute/arch/copy_sm90_tma.hpp>
 #include <cute/arch/mma_sm90_desc.hpp>
 #include <cute/arch/mma_sm90_gmma.hpp>
