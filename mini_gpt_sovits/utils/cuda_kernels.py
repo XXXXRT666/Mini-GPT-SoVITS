@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""CUDA C++ kernels (.cu), compiled ahead of time into cubin/ and launched on the current stream, with programmatic dependent launch where the GPU has it."""
+"""CUDA C++ kernels (.cu), compiled once into cubin/ and launched on the current stream, with programmatic dependent launch where the GPU has it."""
 
 from __future__ import annotations
 
@@ -14,12 +14,14 @@ from pathlib import Path
 import torch
 
 from mini_gpt_sovits.platform import current_platform
+lazy from mini_gpt_sovits.utils import compile_kernels
 
 
 MAX_DYNAMIC_SHARED_BYTES = 8  # CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES
 PROGRAMMATIC_STREAM_SERIALIZATION = 6  # CU_LAUNCH_ATTRIBUTE_PROGRAMMATIC_STREAM_SERIALIZATION
 DRIVER = "nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1"
 PACKAGE = Path(__file__).parents[1]
+CUBINS = PACKAGE / "cubin"
 NULL = ctypes.c_void_p(0)
 SHARED_SOURCES = {name: ("sovits/strips.cu",) for name in ("sovits/conv.cu", "sovits/resblock.cu", "sovits_v5/dit.cu")}
 
@@ -143,7 +145,7 @@ def cubin_path(target: Target, file: str, wgmma: int, defines: tuple[str, ...]) 
     """Where a compiled variant lives. The name covers the source, so an edited .cu never runs an old cubin."""
     parts = module_source(file, wgmma), target.architecture, str(int(target.dependent)), *defines
     digest = hashlib.sha256("\0".join(parts).encode()).hexdigest()
-    return PACKAGE / "cubin" / f"{Path(file).stem}-{target.architecture}-{digest[:12]}.cubin"
+    return CUBINS / f"{Path(file).stem}-{target.architecture}-{digest[:12]}.cubin"
 
 
 def load_cubin(path: Path) -> tuple[ctypes.c_void_p, bytes]:
@@ -157,13 +159,10 @@ def load_cubin(path: Path) -> tuple[ctypes.c_void_p, bytes]:
 def load_module(target: Target, file: str, wgmma: int, defines: tuple[str, ...]) -> tuple[ctypes.c_void_p, bytes]:
     path = cubin_path(target, file, wgmma, defines)
     if not path.exists():
-        variant = " ".join((target.architecture, file, str(wgmma), *defines))
-        raise FileNotFoundError(
-            f"{path.name} is missing; run python packaging/compile_kernels.py --add {variant}, "
-            "or set MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS=1"
-        )
+        compile_kernels.compile_file(compile_kernels.Variant(target.architecture, file, wgmma, defines))
     else:
-        return load_cubin(path)
+        pass
+    return load_cubin(path)
 
 
 class Kernel:

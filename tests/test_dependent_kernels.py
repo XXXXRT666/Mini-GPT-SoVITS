@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The compiled kernels and the weight layouts they read; running them needs a GPU."""
 
-import json
+from pathlib import Path
 
 import pytest
 import torch
@@ -10,7 +10,8 @@ import torch.nn.functional as F
 from mini_gpt_sovits import nn
 from mini_gpt_sovits.sovits.conv import WarpTile, pack_tiles, pack_weight, upsampling_weight, warp_window
 from mini_gpt_sovits.t2s.decode_layers import MAX_DECODE_LAYER_ROWS, layout
-from mini_gpt_sovits.utils.cuda_kernels import PACKAGE, TARGETS, Target, cubin_path, pack_fragments
+from mini_gpt_sovits.utils.compile_kernels import compile_variant, listed_variants, load_nvrtc
+from mini_gpt_sovits.utils.cuda_kernels import PACKAGE, TARGETS, Target, pack_fragments
 
 
 @pytest.mark.parametrize(("stride", "size"), [(10, 16), (8, 16), (2, 2), (2, 8)])
@@ -75,11 +76,20 @@ def test_tiles_without_wgmma_cover_the_generator(initial: int) -> None:
         assert (tile.frames + widest_halo) * channels * 2 < 99 * 1024
 
 
-def test_cubins_match_their_sources() -> None:
-    """Run packaging/compile_kernels.py if this fails after a change to a .cu file."""
-    variants = json.loads((PACKAGE / "cubin" / "kernels.json").read_text(encoding="utf-8"))
-    targets = {target.architecture: target for target in TARGETS.values()}
-    expected = {
-        cubin_path(targets[each["target"]], each["file"], each["wgmma"], tuple(each["defines"])) for each in variants
-    }
-    assert set((PACKAGE / "cubin").glob("*.cubin")) == expected
+def test_listed_kernels_have_a_source_and_a_target() -> None:
+    variants = listed_variants()
+    assert variants == sorted(set(variants))
+    assert {variant.target for variant in variants} == {target.architecture for target in TARGETS.values()}
+    with_kernels = (path for path in PACKAGE.rglob("*.cu") if "\nSHARED(" in path.read_text("utf-8"))
+    assert {variant.file for variant in variants} == {path.relative_to(PACKAGE).as_posix() for path in with_kernels}
+
+
+def test_every_kernel_file_compiles(tmp_path: Path) -> None:
+    """One variant of each file for each target; running them needs a GPU."""
+    try:
+        load_nvrtc()
+    except FileNotFoundError:
+        pytest.skip("PyTorch has no NVRTC here")
+    first = {(variant.target, variant.file): variant for variant in listed_variants()}
+    for index, variant in enumerate(first.values()):
+        compile_variant(variant, tmp_path / f"{index}.cubin")

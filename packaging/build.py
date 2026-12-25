@@ -200,6 +200,7 @@ def main() -> None:
         install_ffmpeg(root, Path(work))
     # note (XXXXRT666): uv takes PyTorch's CUDA 13.2 build from the index pyproject.toml names; check() makes sure of it.
     run(["uv", "pip", "install", "--python", python, "--compile-bytecode", REPOSITORY])
+    run([python, "-I", REPOSITORY / "packaging" / "compile_kernels.py"])
     run(
         [python, "-I", REPOSITORY / "packaging" / "fetch_models.py"],
         env=os.environ | {"MODELSCOPE_CACHE": str(root / "cache" / "modelscope")},

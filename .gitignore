@@ -24,6 +24,9 @@ native/out/
 compile_commands.json
 .cache/
 
+# Compiled CUDA kernels (packaging/compile_kernels.py)
+*.cubin
+
 # Generated audio
 *.wav
 *.pcm
