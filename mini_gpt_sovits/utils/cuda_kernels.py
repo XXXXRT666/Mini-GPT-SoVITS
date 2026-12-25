@@ -102,39 +102,17 @@ def read_source(file: str) -> str:
     return (PACKAGE / file).read_text(encoding="utf-8")
 
 
-def wgmma_source(channels: int) -> str:
-    """wgmma.cu and the multiplies of 64 rows by `channels` outputs. Their operands are in shared memory: wgmma adds to d, wgmma_zero replaces it, and wgmma8 multiplies E4M3. wgmma_across takes the first operand from registers and the second one by columns."""
-    count = channels // 2
-    registers = ", ".join(f"%{index}" for index in range(count))
-    outputs = ", ".join(f'"+f"(d[{index}])' for index in range(count))
-    start = f'  asm volatile("wgmma.mma_async.sync.aligned.m64n{channels}'
-    shared = f"{{{registers}}}, %{count}, %{count + 1}"
-    held = ", ".join(f"%{count + index}" for index in range(4))
-    return read_source("sovits/wgmma.cu") + "".join(
-        f'D void {name}(float* d, {first} a, u64 b) {{\n{start}{kind} {operands};" : {outputs} : {inputs});\n}}\n'
-        for name, first, kind, operands, inputs in (
-            ("wgmma", "u64", "k16.f32.f16.f16", f"{shared}, 1, 1, 1, 0, 0", '"l"(a), "l"(b)'),
-            ("wgmma_zero", "u64", "k16.f32.f16.f16", f"{shared}, 0, 1, 1, 0, 0", '"l"(a), "l"(b)'),
-            ("wgmma8", "u64", "k32.f32.e4m3.e4m3", f"{shared}, 1, 1, 1", '"l"(a), "l"(b)'),
-            (
-                "wgmma_across",
-                "const A4&",
-                "k16.f32.f16.f16",
-                f"{{{registers}}}, {{{held}}}, %{count + 4}, 1, 1, 1, 1",
-                '"r"(a.x), "r"(a.y), "r"(a.z), "r"(a.w), "l"(b)',
-            ),
-        )
-    )
-
-
-def module_source(file: str, wgmma: int) -> str:
-    """The translation unit of a .cu file: prelude.cu, what it shares with others, the wgmma of that many channels if any, then the file."""
-    # note (XXXXRT666): #line makes the compiler report positions in the file itself.
+def module_source(target: Target, file: str, wgmma: int, defines: tuple[str, ...]) -> str:
+    """The translation unit of a .cu file: prelude.cu, wgmma.cu for multiplies of that many channels if any, what it shares with others, then the file."""
+    # note (XXXXRT666): NVRTC keeps what comes before nv_hdrstop for the next kernels, as the headers take seconds to read. The macros of a variant follow them, since template parameters there have names like C. #line makes the compiler report positions in the file itself.
+    macros = (macro.replace("=", " ", 1) for macro in (f"DEPENDENT={int(target.dependent)}", *defines))
     parts = (
-        read_source("utils/prelude.cu"),
-        f"#define WGMMA {int(wgmma > 0)}",
+        '#include "utils/prelude.cu"',
+        "#pragma nv_hdrstop",
+        f"#define WGMMA {wgmma}",
+        read_source("sovits/wgmma.cu") if wgmma else "",
         *map(read_source, SHARED_SOURCES.get(file, ())),
-        wgmma_source(wgmma) if wgmma else "",
+        *(f"#define {macro}" for macro in macros),
         f'#line 1 "{file}"',
         read_source(file),
     )
@@ -143,7 +121,7 @@ def module_source(file: str, wgmma: int) -> str:
 
 def cubin_path(target: Target, file: str, wgmma: int, defines: tuple[str, ...]) -> Path:
     """Where a compiled variant lives. The name covers the source, so an edited .cu never runs an old cubin."""
-    parts = module_source(file, wgmma), target.architecture, str(int(target.dependent)), *defines
+    parts = target.architecture, read_source("utils/prelude.cu"), module_source(target, file, wgmma, defines)
     digest = hashlib.sha256("\0".join(parts).encode()).hexdigest()
     return CUBINS / f"{Path(file).stem}-{target.architecture}-{digest[:12]}.cubin"
 
@@ -173,7 +151,7 @@ class Kernel:
         self.name, self.threads = name, threads
         target = kernel_target()
         # note (XXXXRT666): the vocoder does without dependent launch. Its next blocks would hold their place on the SMs while they wait, which costs up to 9% of the throughput when tokens are decoded at the same time.
-        self.dependent = int(target.dependent and "wait_previous();" in read_source(file))
+        self.dependent = int(target.dependent and "wait_on_dependent_grids();" in read_source(file))
         self.module, self.cubin = load_module(target, file, wgmma, defines)
         self.function = ctypes.c_void_p()
         check(driver.cuModuleGetFunction(ctypes.byref(self.function), self.module, name.encode()), name)

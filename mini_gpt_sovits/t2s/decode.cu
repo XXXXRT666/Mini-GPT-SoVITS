@@ -23,7 +23,7 @@ D void add_pair(int *row, int tile, int g, float lo, float hi) {
 // reach L2 while it runs. Block `share` of `shares` takes its part.
 D void prefetch(const char *from, int bytes, int share, int shares) {
   for (int i = share * 256 + threadIdx.x; i < bytes / 128; i += shares * 256)
-    asm volatile("prefetch.global.L2 [%0];" ::"l"(from + (i64)i * 128));
+    cute::prefetch(from + (i64)i * 128);
 }
 D int high_part(int lo, int hi) { return hi - (lo >> 31); }
 
@@ -39,10 +39,10 @@ embed(const i64 *tokens, const i64 *lengths, const i64 *pool_rows,
       const i64 *slots, const int *idx, int stride, const i64 *phones,
       const u16 *audio, const u16 *table, const u16 *alpha, u16 *out, int *sums,
       int *cached, int max_row, int max_position, int rows, int words) {
-  launch_next();
+  launch_dependent_grids();
   const int row = blockIdx.x, ch = threadIdx.x * 2;
   float scale = h2f(*alpha);
-  wait_previous();
+  wait_on_dependent_grids();
   for (int i = row * 1024 + threadIdx.x * 4; i < words && i < (row + 1) * 1024;
        i += 1024)
     *(int4 *)(sums + i) = make_int4(0, 0, 0, 0);
@@ -163,7 +163,7 @@ struct RowNorm {
         q += shuffle(q, k);
       }
       m *= 1.f / 512;
-      q = rsqrt(q * (1.f / 512) - m * m + eps);
+      q = rsqrtf(q * (1.f / 512) - m * m + eps);
 #pragma unroll
       for (int i = 0; i < 2; i++) {
 #pragma unroll
@@ -273,7 +273,7 @@ template <int ROWS> struct SpreadNorm {
       v += z.y;
     }
     m *= 1.f / 512;
-    v = rsqrt(v * (1.f / 512) - m * m + eps);
+    v = rsqrtf(v * (1.f / 512) - m * m + eps);
 #pragma unroll
     for (int i = 0; i < Q; i++)
 #pragma unroll
@@ -360,7 +360,7 @@ attention(const u16 *res, const int *upd, const u16 *ub, const u16 *gain,
           int first, float eps, int *sums, const u16 *wo, u16 *keys, u16 *vals,
           const i64 *slots, const i64 *pool_rows, const i64 *lengths,
           const int *idx, int stride, int max_row, float scale, int rows) {
-  launch_next();
+  launch_dependent_grids();
   extern __shared__ __align__(16) char raw[];
   AttS &s = *(AttS *)raw;
   const int row0 = blockIdx.x * RA, head = blockIdx.y, lane = threadIdx.x & 31,
@@ -412,16 +412,16 @@ attention(const u16 *res, const int *upd, const u16 *ub, const u16 *gain,
       bias[n] = h2f(wb[(c >> 5) * 512 + head * 32 + (c & 31)]);
     }
   }
-  cp_wait();
+  cute::cp_async_wait<0>();
   __syncthreads();
   load_window(s, me, sub, count, ix, keys, vals, base);
 
   SpreadNorm<RA> norm(row0, limit);
   norm.load_tables(ub, gain, shift);
-  wait_previous();
+  wait_on_dependent_grids();
   norm.load_state(res, upd);
   norm.finish(s.h, res, upd, keep, clear, eps, head == 0, s.norm, first);
-  cp_wait();
+  cute::cp_async_wait<0>();
   __syncthreads();
   {
     float c[6][4];
@@ -483,10 +483,10 @@ attention(const u16 *res, const int *upd, const u16 *ub, const u16 *gain,
       count = past - window;
       count = count < 0 ? 0 : count < PA ? count : PA;
       load_slots(s, me, sub, count, ix + window);
-      cp_wait();
+      cute::cp_async_wait<0>();
       __syncthreads();
       load_window(s, me, sub, count, ix, keys, vals, base);
-      cp_wait();
+      cute::cp_async_wait<0>();
       __syncthreads();
     }
     const float last = mx;
@@ -528,13 +528,13 @@ attention(const u16 *res, const int *upd, const u16 *ub, const u16 *gain,
     for (int i = 0; i < WR; i++)
       mx = i ? fmaxf(mx, s.mx[me * WR + i]) : s.mx[me * WR];
     if (window) {
-      float f = exp2_fast(last - mx);
+      float f = exp2f(last - mx);
       tot *= f;
 #pragma unroll
       for (int i = 0; i < 8; i++)
         acc[i] *= f;
     } else if (sub == 0 && g == 0) {
-      tot = exp2_fast(own - mx);
+      tot = exp2f(own - mx);
       add8(acc, *(A4 *)(s.qh[me] + 64 + t * 8), tot);
     }
 #pragma unroll 1
@@ -548,7 +548,7 @@ attention(const u16 *res, const int *upd, const u16 *ub, const u16 *gain,
       }
 #pragma unroll
       for (int i = 0; i < 8; i++) {
-        float y = exp2_fast(e[i] - mx);
+        float y = exp2f(e[i] - mx);
         tot += y;
         add8(acc, v[i], y);
       }
@@ -786,7 +786,7 @@ attention(const u16 *res, const int *upd, const u16 *ub, const u16 *gain,
 #pragma unroll
     for (int b = 4; b < 32; b <<= 1)
       top = fmaxf(top, shuffle(top, b));
-    const float f = exp2_fast(mx - top);
+    const float f = exp2f(mx - top);
     mx = top;
     tot *= f;
 #pragma unroll
@@ -794,7 +794,7 @@ attention(const u16 *res, const int *upd, const u16 *ub, const u16 *gain,
       acc[i] *= f;
 #pragma unroll
     for (int i = 0; i < 8; i++) {
-      const float y = exp2_fast(e[i] - mx);
+      const float y = exp2f(e[i] - mx);
       tot += y;
       add8(acc, now[i], y);
     }
@@ -825,7 +825,7 @@ attention(const u16 *res, const int *upd, const u16 *ub, const u16 *gain,
 #pragma unroll
       for (int i = 0; i < WR; i++) {
         const float2 q = s.tot[r * WR + i];
-        const float f = exp2_fast(q.y - top);
+        const float f = exp2f(q.y - top);
         z += q.x * f;
         y += s.acc[r * WR + i][d] * f;
       }
@@ -863,7 +863,7 @@ extern "C" __global__ void mlp(const u16 *res, const int *upd, const u16 *ub,
                                int *clear, int *sums, const u16 *wu,
                                const u16 *bu, const u16 *wd, int rows,
                                float eps, const char *ahead, int ahead_bytes) {
-  launch_next();
+  launch_dependent_grids();
   extern __shared__ __align__(16) char raw[];
   MlpS &s = *(MlpS *)raw;
   constexpr int KT = UT / 16, SHARE = 256 / UT, RS = 8 / SHARE;
@@ -894,7 +894,7 @@ extern "C" __global__ void mlp(const u16 *res, const int *upd, const u16 *ub,
   prefetch(ahead, ahead_bytes, blockIdx.x + gridDim.x * blockIdx.y,
            gridDim.x * gridDim.y);
 #endif
-  wait_previous();
+  wait_on_dependent_grids();
 #if DEPENDENT
   norm.load_state(res, upd);
 #endif
@@ -950,7 +950,7 @@ extern "C" __global__ void head(const u16 *res, const int *upd, const u16 *ub,
                                 const u16 *gain, const u16 *shift, int *clear,
                                 const u16 *w, float *out, int outputs, int rows,
                                 float eps) {
-  launch_next();
+  launch_dependent_grids();
   extern __shared__ __align__(16) char raw[];
   HeadS &s = *(HeadS *)raw;
   const int u = blockIdx.y, row0 = blockIdx.x * RT, lane = threadIdx.x & 31,
@@ -973,7 +973,7 @@ extern "C" __global__ void head(const u16 *res, const int *upd, const u16 *ub,
       if (u * 8 + j < tiles)
         a[j * 4 + k] = ldg(wf + (((u * 8 + j) * 32 + wp * 4 + k) * 32 + lane));
     }
-  wait_previous();
+  wait_on_dependent_grids();
 #if DEPENDENT
   norm.load_state(res, upd);
 #endif

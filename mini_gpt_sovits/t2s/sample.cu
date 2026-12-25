@@ -41,7 +41,7 @@ extern "C" __global__ void
 sample(const float *logits, const i64 *slots, u8 *seen, const float *parameters,
        const i64 *top_ks, const i64 *seeds, const u8 *seeded, i64 *counts,
        i64 *rng_counter, i64 *output, int vocabulary, int eos, int pool_rows) {
-  launch_next();
+  launch_dependent_grids();
   extern __shared__ __align__(16) char raw[];
   SampleS &s = *(SampleS *)raw;
   const int row = blockIdx.x, tid = threadIdx.x;
@@ -63,7 +63,7 @@ sample(const float *logits, const i64 *slots, u8 *seen, const float *parameters,
     s.mass[tid] = 0;
     s.top[tid] = 0;
   }
-  wait_previous();
+  wait_on_dependent_grids();
   const u64 key64 = fixed_seed ? seed
                                : (u64) * (volatile i64 *)rng_counter +
                                      (u64)row * 2654435761ull;

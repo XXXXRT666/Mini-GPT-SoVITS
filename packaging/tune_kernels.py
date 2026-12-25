@@ -10,7 +10,6 @@ import json
 import os
 import tempfile
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
 from itertools import product
 from pathlib import Path
 from typing import Any
@@ -238,8 +237,8 @@ class Builder:
                 return
             else:
                 print(f"compiling {len(self.missing)} kernels", flush=True)
-            with ThreadPoolExecutor() as pool:
-                list(pool.map(compile_kernels.compile_variant, self.missing.values(), self.missing))
+            jobs = [compile_kernels.compile_job(variant, path) for path, variant in self.missing.items()]
+            compile_kernels.compile_jobs(jobs)
 
 
 def layouts(rows: int, target: cuda_kernels.Target) -> Iterator[decode_layers.Layout]:

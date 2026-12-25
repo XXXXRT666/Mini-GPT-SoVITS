@@ -16,6 +16,8 @@ dependencies = [
     "torch>=2.16; sys_platform != 'darwin'",
     "torchaudio>=2.11; sys_platform != 'darwin'",
     "torchcodec; sys_platform != 'darwin'",
+    # note (XXXXRT666): headers for compiling the CUDA kernels; those of the CUDA runtime come with torch.
+    "nvidia-cuda-cccl>=13; sys_platform != 'darwin'",
     "triton>=3.9; sys_platform == 'linux'",
     "triton-windows>=3.9; sys_platform == 'win32'",
     "transformers>=5.0; sys_platform != 'darwin'",

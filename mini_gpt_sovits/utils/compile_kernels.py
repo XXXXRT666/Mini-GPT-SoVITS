@@ -1,25 +1,36 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Compile .cu files with the NVRTC that comes with PyTorch. The server compiles the kernels of its GPU the first time it needs them and keeps them in cubin/; packaging/compile_kernels.py does so ahead of time for every GPU."""
+"""Compile .cu files with the NVRTC that comes with PyTorch and the headers of CUTLASS, which are downloaded when there is something to compile. The server compiles the kernels of its GPU the first time it needs them and keeps them in cubin/; packaging/compile_kernels.py does so ahead of time for every GPU."""
 
 from __future__ import annotations
 
-import ctypes
 import functools
+import hashlib
 import json
 import logging
 import os
+import subprocess
+import sys
+import tarfile
+import tempfile
 import time
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import torch
 
-from mini_gpt_sovits.utils.cuda_kernels import CUBINS, TARGETS, Target, cubin_path, module_source
+from mini_gpt_sovits.utils import nvrtc
+from mini_gpt_sovits.utils.cuda_kernels import CUBINS, PACKAGE, TARGETS, Target, cubin_path, module_source
 
 
 VARIANTS = CUBINS / "kernels.json"
-OPTIONS = ("-std=c++17", "--use_fast_math", "-diag-suppress=177")
+# note (XXXXRT666): CUTLASS has functions without __device__, which NVRTC takes only with -default-device.
+OPTIONS = ("-std=c++17", "--use_fast_math", "-default-device", "-diag-suppress=177,20283")
+CUTLASS_VERSION = "4.8.1"
+CUTLASS_ARCHIVE = f"https://github.com/NVIDIA/cutlass/archive/refs/tags/v{CUTLASS_VERSION}.tar.gz"
+CUTLASS_SHA256 = "71fc2892e8bcd929398b5aa72e3393af1bad0cae9814cd75661ca88e688c2159"
+MAX_COMPILERS = 8
 logger = logging.getLogger(__name__)
 
 
@@ -55,7 +66,7 @@ def list_variants(variants: list[Variant]) -> None:
 
 
 @functools.cache
-def load_nvrtc() -> ctypes.CDLL:
+def find_nvrtc() -> str:
     packages = Path(torch.__file__).parents[1]
     names = ("nvidia/**/libnvrtc.so.*", "torch/lib/libnvrtc*.so*", "torch/lib/nvrtc64*.dll")
     libraries = (path for name in names for path in packages.glob(name) if "builtins" not in path.name)
@@ -63,36 +74,77 @@ def load_nvrtc() -> ctypes.CDLL:
     if library is None:
         raise FileNotFoundError(f"no NVRTC next to PyTorch in {packages}; it comes with PyTorch's CUDA builds")
     else:
-        return ctypes.CDLL(str(library))
+        return str(library)
 
 
-def compile_variant(variant: Variant, path: Path | None = None) -> None:
+def fetch_cutlass() -> Path:
+    """The headers of CUTLASS in the user's cache folder, downloaded the first time."""
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "mini-gpt-sovits"
+    headers = cache / f"cutlass-{CUTLASS_VERSION}"
+    if headers.exists():
+        return headers
+    else:
+        logger.info("Downloading the headers of CUTLASS %s (44 MB) to compile CUDA kernels", CUTLASS_VERSION)
+        cache.mkdir(parents=True, exist_ok=True)
+    top = f"cutlass-{CUTLASS_VERSION}/include/"
+    with tempfile.TemporaryDirectory(dir=cache) as scratch:
+        archive = Path(scratch) / "cutlass.tar.gz"
+        with urllib.request.urlopen(CUTLASS_ARCHIVE, timeout=60) as response:
+            archive.write_bytes(response.read())
+        if hashlib.sha256(archive.read_bytes()).hexdigest() != CUTLASS_SHA256:
+            raise RuntimeError(f"{CUTLASS_ARCHIVE} does not have the expected SHA-256")
+        else:
+            pass
+        with tarfile.open(archive) as bundle:
+            members = [member for member in bundle.getmembers() if member.name.startswith(top)]
+            bundle.extractall(scratch, members, filter="data")
+        try:
+            (Path(scratch) / top).rename(headers)
+        except OSError:
+            # note (XXXXRT666): another server may have put the same headers there meanwhile.
+            if not headers.exists():
+                raise
+            else:
+                pass
+    return headers
+
+
+@functools.cache
+def header_folders() -> tuple[Path, ...]:
+    """CUTLASS and the CUDA headers it includes, which come with PyTorch or the nvidia-cuda-cccl package."""
+    libraries = next(Path(torch.__file__).parents[1].glob("nvidia/cu*/include/cccl"), None)
+    if libraries is None:
+        raise FileNotFoundError("compiling the CUDA kernels needs the nvidia-cuda-cccl package")
+    else:
+        return PACKAGE, fetch_cutlass(), libraries, libraries.parent
+
+
+def compile_job(variant: Variant, path: Path | None = None) -> nvrtc.Job:
     """Write the cubin to path, by default where the loader looks for it."""
-    nvrtc, target, path = load_nvrtc(), variant.build, path or variant.path
-    program, size = ctypes.c_void_p(), ctypes.c_size_t()
-    source = module_source(variant.file, variant.wgmma).encode()
-    if nvrtc.nvrtcCreateProgram(ctypes.byref(program), source, variant.file.encode(), 0, None, None):
-        raise RuntimeError(f"NVRTC cannot read {variant.file}")
+    folders = (f"-I{folder}" for folder in header_folders())
+    source = module_source(variant.build, variant.file, variant.wgmma, variant.defines)
+    options = [f"--gpu-architecture={variant.target}", *OPTIONS, *folders]
+    return nvrtc.Job(str(variant), source, options, str(path or variant.path))
+
+
+def run_compiler(jobs: list[nvrtc.Job]) -> None:
+    command = [sys.executable, "-I", nvrtc.__file__, find_nvrtc()]
+    with tempfile.TemporaryDirectory() as scratch:
+        # note (XXXXRT666): the first job leaves its parsed headers, about 250 MB, to the others.
+        shared = ["-pch", f"-pch-dir={scratch}"] if len(jobs) > 1 else []
+        jobs = [job._replace(options=job.options + shared) for job in jobs]
+        done = subprocess.run(command, input=json.dumps(jobs), capture_output=True, text=True)
+    if done.returncode:
+        raise RuntimeError(f"compiling the CUDA kernels failed: {done.stderr}")
     else:
-        macros = (f"DEPENDENT={int(target.dependent)}", *variant.defines)
-        flags = (f"--gpu-architecture={target.architecture}", *OPTIONS, *(f"-D{macro}" for macro in macros))
-        options = [flag.encode() for flag in flags]
-    failed = nvrtc.nvrtcCompileProgram(program, len(options), (ctypes.c_char_p * len(options))(*options))
-    nvrtc.nvrtcGetProgramLogSize(program, ctypes.byref(size))
-    log = ctypes.create_string_buffer(size.value)
-    nvrtc.nvrtcGetProgramLog(program, log)
-    # note (XXXXRT666): the assembler only advises that it made every wgmma wait for the one before, which halves the speed of a kernel.
-    if failed or b"serialized" in log.value:
-        raise RuntimeError(f"{variant}: {log.value.decode()[:4000]}")
-    else:
-        nvrtc.nvrtcGetCUBINSize(program, ctypes.byref(size))
-    cubin = ctypes.create_string_buffer(size.value)
-    nvrtc.nvrtcGetCUBIN(program, cubin)
-    nvrtc.nvrtcDestroyProgram(ctypes.byref(program))
-    # note (XXXXRT666): renamed into place, as another server may be starting from the same folder.
-    unfinished = path.with_suffix(f".{os.getpid()}")
-    unfinished.write_bytes(cubin.raw)
-    unfinished.replace(path)
+        pass
+
+
+def compile_jobs(jobs: list[nvrtc.Job]) -> None:
+    # note (XXXXRT666): separate processes, as the threads of one wait for each other in NVRTC while it reads headers.
+    count = min(len(jobs), os.process_cpu_count() or 1, MAX_COMPILERS)
+    with ThreadPoolExecutor(count) as pool:
+        list(pool.map(run_compiler, (jobs[index::count] for index in range(count))))
 
 
 def compile_missing(variants: list[Variant]) -> None:
@@ -102,8 +154,7 @@ def compile_missing(variants: list[Variant]) -> None:
     else:
         logger.info("Compiling %d CUDA kernels into %s; later starts reuse them", len(missing), CUBINS)
     start = time.perf_counter()
-    with ThreadPoolExecutor() as pool:
-        list(pool.map(compile_variant, missing))
+    compile_jobs([compile_job(variant) for variant in missing])
     logger.info("Compiled %d CUDA kernels in %.1f s", len(missing), time.perf_counter() - start)
 
 

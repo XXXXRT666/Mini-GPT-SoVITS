@@ -35,7 +35,7 @@ struct S {
   __align__(16) u16 bias[CONVS][C];
 #if WGMMA
   __align__(16) A4 weight[RING][UN][2][C];
-  __align__(16) u64 arrived[RING];
+  __align__(16) Barrier arrived[RING];
 #endif
 };
 SHARED(resblock, sizeof(S))
@@ -75,11 +75,11 @@ D void start(Sums &acc, S &s, const Place &p, int conv) {
 D void convolve(Sums &acc, S &s, const Place &p, const A4 *input, int dil,
                 int conv, const char *weight, Weights &) {
   const A4 *base = input + p.fg * MW * 64;
-  begin_wgmma();
+  warpgroup_arrive();
 #pragma unroll 1
   for (int i = 0; i < CHUNKS; i++) {
     const int c = conv * CHUNKS + i;
-    await(s, c % RING, c / RING & 1);
+    s.arrived[c % RING].wait(c / RING & 1);
 #pragma unroll
     for (int u = 0; u < UN; u++) {
       int first, second;
@@ -90,9 +90,9 @@ D void convolve(Sums &acc, S &s, const Place &p, const A4 *input, int dil,
         wgmma(acc[m][0], describe(base + first + m * 64, second - first, 8),
               db);
     }
-    commit_wgmma();
+    warpgroup_commit_batch();
     if (i > 0)
-      FINISH_WGMMA(1);
+      warpgroup_wait<1>();
     if (i > 0 && c - 1 + RING < ALL) {
       __syncthreads();
       if (threadIdx.x == 0)
@@ -100,7 +100,7 @@ D void convolve(Sums &acc, S &s, const Place &p, const A4 *input, int dil,
               weight + (i64)(c - 1 + RING) * sizeof(s.weight[0]));
     }
   }
-  FINISH_WGMMA(0);
+  warpgroup_wait<0>();
   __syncthreads();
   const int c = (conv + 1) * CHUNKS;
   if (c - 1 + RING < ALL && threadIdx.x == 0)
@@ -143,7 +143,7 @@ D void add_input(Sums &acc, const A4 (*from)[ROWS], const Place &p, int offset,
   }
 }
 D void settle() {
-  publish_writes();
+  fence_view_async_shared();
   __syncthreads();
 }
 #else

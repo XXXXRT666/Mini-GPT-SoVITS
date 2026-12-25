@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The compiled kernels and the weight layouts they read; running them needs a GPU."""
 
+import struct
 from pathlib import Path
 
 import pytest
@@ -9,9 +10,17 @@ import torch.nn.functional as F
 
 from mini_gpt_sovits import nn
 from mini_gpt_sovits.sovits.conv import WarpTile, pack_tiles, pack_weight, upsampling_weight, warp_window
+from mini_gpt_sovits.sovits_v5 import dit, sampler
 from mini_gpt_sovits.t2s.decode_layers import MAX_DECODE_LAYER_ROWS, layout
-from mini_gpt_sovits.utils.compile_kernels import compile_variant, listed_variants, load_nvrtc
-from mini_gpt_sovits.utils.cuda_kernels import PACKAGE, TARGETS, Target, pack_fragments
+from mini_gpt_sovits.utils.compile_kernels import compile_job, compile_jobs, find_nvrtc, listed_variants
+from mini_gpt_sovits.utils.cuda_kernels import (
+    PACKAGE,
+    TARGETS,
+    Target,
+    kernel_target,
+    pack_fragments,
+    supports_cuda_kernels,
+)
 
 
 @pytest.mark.parametrize(("stride", "size"), [(10, 16), (8, 16), (2, 2), (2, 8)])
@@ -87,9 +96,65 @@ def test_listed_kernels_have_a_source_and_a_target() -> None:
 def test_every_kernel_file_compiles(tmp_path: Path) -> None:
     """One variant of each file for each target; running them needs a GPU."""
     try:
-        load_nvrtc()
+        find_nvrtc()
     except FileNotFoundError:
         pytest.skip("PyTorch has no NVRTC here")
     first = {(variant.target, variant.file): variant for variant in listed_variants()}
-    for index, variant in enumerate(first.values()):
-        compile_variant(variant, tmp_path / f"{index}.cubin")
+    paths = [tmp_path / f"{index}.cubin" for index in range(len(first))]
+    compile_jobs([compile_job(variant, path) for variant, path in zip(first.values(), paths, strict=True)])
+    assert all(path.stat().st_size for path in paths)
+
+
+@pytest.mark.parametrize("fp8", [False, True])
+def test_queries_keys_and_values_match_pytorch(fp8: bool) -> None:
+    if not torch.cuda.is_available() or not supports_cuda_kernels(torch.device("cuda")):
+        pytest.skip("this GPU does not run the kernels")
+    elif fp8 and not kernel_target().wgmma:
+        pytest.skip("only wgmma multiplies FP8 here")
+    else:
+        torch.manual_seed(0)
+    attention = dit.SelfAttention(1024).cuda().half()
+    attention.fuse_projections(fp8=fp8)
+    assert attention.fused_projection is not None
+    weight, bias = attention.fused_projection
+    hidden = torch.randn(1, 64, 1024, device="cuda").half()
+    normalized = F.layer_norm(hidden.float(), (1024,), eps=dit.LAYER_NORM_EPSILON)
+    expected = F.linear(normalized, weight.float(), bias.float())
+    phases = dit.compute_rotary_phases(128, hidden.device)
+    dit.apply_rotary(expected, phases[:64])
+
+    if attention.fp8_projection is not None:
+        quantized, _, weight_scale = attention.fp8_projection
+        product = sampler.Product(sampler.QUERY_KEY_VALUE_FP8, quantized.t().contiguous(), bias, float(weight_scale))
+    else:
+        product = sampler.Product(sampler.QUERY_KEY_VALUE, weight, bias)
+    # note (XXXXRT666): a row of two tiles, of which the first one is empty.
+    tiles = F.pad(sampler.tiled(hidden, 1), (0, 0, 0, 0, 0, 0, 1, 0)).contiguous()
+    parts = tiles.float().view(2, 8, -1, 64, 8)
+    sums = torch.stack((parts.sum((2, 4)), parts.square().sum((2, 4))), -1)
+    row = torch.frombuffer(bytearray(struct.pack("<iiiiQ", 64, 0, 0, 0, 0)), dtype=torch.uint8).cuda()
+    unused = torch.zeros(1, device="cuda")
+    scale, shift = torch.ones(1024, device="cuda").half(), torch.zeros(1024, device="cuda").half()
+    actual = torch.empty(1, 2, 384, 64, 8, device="cuda").half()
+    shape_layout = product.shape.layout(1)
+    sampler.product_kernel(product.shape, shape_layout)(
+        (1, 3072 // shape_layout.outputs),
+        tiles,
+        product.weights[shape_layout.outputs],
+        product.bias,
+        actual,
+        unused,
+        unused,
+        sums,
+        8,
+        scale,
+        shift,
+        unused,
+        torch.tensor([1, 1], dtype=torch.int32, device="cuda"),
+        row,
+        torch.view_as_real(phases).contiguous(),
+        2,
+        product.scale,
+    )
+    error = actual[:, 1].transpose(1, 2).flatten(2).float() - expected
+    assert error.norm() / expected.norm() < (0.1 if fp8 else 0.01)

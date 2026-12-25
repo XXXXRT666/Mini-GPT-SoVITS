@@ -24,7 +24,7 @@ constexpr int THREADS = WF * WO * 32, MB = WF * MF * 8, NW = WO * MO * 2,
 #endif
 constexpr int ROWS = MB + HALO;
 D float tanh_fast(float x) {
-  const float e = exp_fast(2.f * (x > 20.f ? 20.f : x < -20.f ? -20.f : x));
+  const float e = expf(2.f * (x > 20.f ? 20.f : x < -20.f ? -20.f : x));
   return (e - 1.f) / (e + 1.f);
 }
 struct S {
@@ -34,7 +34,7 @@ struct S {
   };
 #if WGMMA
   __align__(16) A4 weight[RING][UN][2][NW * 8];
-  __align__(16) u64 arrived[RING];
+  __align__(16) Barrier arrived[RING];
 #endif
 };
 SHARED(conv, sizeof(S))
@@ -135,7 +135,7 @@ conv(const u16 *x0, const u16 *x1, const u16 *x2, const u16 *residual,
             z += shuffle(z, q);
           }
           m *= 1.f / CI;
-          z = rsqrt(z * (1.f / CI) - m * m + 1e-5f);
+          z = rsqrtf(z * (1.f / CI) - m * m + 1e-5f);
           if (in) {
             float d[8];
             halves(c, gain);
@@ -200,13 +200,13 @@ conv(const u16 *x0, const u16 *x1, const u16 *x2, const u16 *residual,
     }
 #endif
 #if WGMMA
-    publish_writes();
+    fence_view_async_shared();
     __syncthreads();
     const A4 *base = s.in[0] + (wp >> 2) * MW * 64;
-    begin_wgmma();
+    warpgroup_arrive();
 #pragma unroll 1
     for (int c = 0; c < CHUNKS; c++) {
-      await(s, c % RING, c / RING & 1);
+      s.arrived[c % RING].wait(c / RING & 1);
 #pragma unroll
       for (int i = 0; i < UN; i++) {
         int first, second;
@@ -217,10 +217,10 @@ conv(const u16 *x0, const u16 *x1, const u16 *x2, const u16 *residual,
           wgmma(acc[m][0], describe(base + first + m * 64, second - first, 8),
                 db);
       }
-      commit_wgmma();
+      warpgroup_commit_batch();
       if (CHUNKS > RING && c > 0) { // every warpgroup is done with the previous
                                     // chunk, so its slot takes the next weights
-        FINISH_WGMMA(1);
+        warpgroup_wait<1>();
         if (c - 1 + RING < CHUNKS) {
           __syncthreads();
           if (threadIdx.x == 0)
@@ -228,7 +228,7 @@ conv(const u16 *x0, const u16 *x1, const u16 *x2, const u16 *residual,
         }
       }
     }
-    FINISH_WGMMA(0);
+    warpgroup_wait<0>();
     if (FINISH == WAVE) {
       if (j == 0)
 #pragma unroll
@@ -328,11 +328,11 @@ conv(const u16 *x0, const u16 *x1, const u16 *x2, const u16 *residual,
             halves(o, x[k][1]);
 #pragma unroll
             for (int e = 0; e < 8; e++)
-              a[e] = tanh_fast(a[e] + d[e]) / (1.f + exp_fast(-(c[e] + o[e])));
+              a[e] = tanh_fast(a[e] + d[e]) / (1.f + expf(-(c[e] + o[e])));
           } else
 #pragma unroll
             for (int e = 0; e < 8; e++)
-              a[e] += d[e] * exp_fast(c[e]);
+              a[e] += d[e] * expf(c[e]);
           y = pack(a);
         }
         *(A4 *)(out + ((i64)row * frames + f) * out_pitch + (c0 + n) * 8) = y;

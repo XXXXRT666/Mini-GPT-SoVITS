@@ -43,7 +43,7 @@ admit(const i64 *host, i64 *entries, i64 *locations, int *counts,
     e[i] = used ? host[HEAD + row * ENTRY + i] : 0;
   const int *slots =
       (const int *)(host + HEAD + host_rows * ENTRY) + row * host_slots;
-  wait_previous();
+  wait_on_dependent_grids();
   if (tid < ENTRY)
     entries[row * ENTRY + tid] = e[tid];
   if (tid == 0) {
@@ -84,8 +84,8 @@ SHARED(gather, 0)
 // block
 extern "C" __global__ void gather(const i64 *entries, u16 *features,
                                   int capacity) {
-  launch_next();
-  wait_previous();
+  launch_dependent_grids();
+  wait_on_dependent_grids();
   const i64 *e = entries + blockIdx.y * ENTRY;
   const int phones = (int)e[PHONES];
   const u16 *source = (const u16 *)e[FEATURES];
@@ -105,10 +105,10 @@ extern "C" __global__ void prompt(const i64 *entries, const u16 *projected,
                                   const u16 *table, const u16 *text_alpha,
                                   const u16 *audio_alpha, u16 *out,
                                   int capacity) {
-  launch_next();
+  launch_dependent_grids();
   const int c = threadIdx.x * 2;
   const float scales[2] = {h2f(*text_alpha), h2f(*audio_alpha)};
-  wait_previous();
+  wait_on_dependent_grids();
   const i64 *e = entries + blockIdx.y * ENTRY;
   const int phones = (int)e[PHONES], length = (int)e[LENGTH];
   const i64 *phone_ids = (const i64 *)e[PHONE_IDS];
@@ -138,7 +138,7 @@ SHARED(settle, 0)
 // the first draw of each row is its next input
 extern "C" __global__ void settle(const i64 *entries, const i64 *draws,
                                   i64 *last, int rows) {
-  wait_previous();
+  wait_on_dependent_grids();
   const int row = threadIdx.x;
   if (row >= rows)
     return;
@@ -160,7 +160,7 @@ extern "C" __global__ void begin(const i64 *host, i64 *plan, i64 *inputs,
                                  int eos) {
   const int row = threadIdx.x;
   if (row >= capacity) {
-    wait_previous();
+    wait_on_dependent_grids();
     return;
   }
   const bool used = row < (int)host[0];
@@ -168,7 +168,7 @@ extern "C" __global__ void begin(const i64 *host, i64 *plan, i64 *inputs,
 #pragma unroll
   for (int i = 0; i < PLAN; i++)
     p[i] = used ? host[HEAD + row * PLAN + i] : 0;
-  wait_previous();
+  wait_on_dependent_grids();
 #pragma unroll
   for (int i = 0; i < PLAN; i++)
     plan[row * PLAN + i] = p[i];
@@ -196,7 +196,7 @@ extern "C" __global__ void advance(const i64 *plan, i64 *inputs,
                                    int stride, int capacity, int step,
                                    int steps, int scratch, int eos) {
   const int row = threadIdx.x;
-  wait_previous();
+  wait_on_dependent_grids();
   if (row >= capacity)
     return;
   const i64 *p = plan + row * PLAN;

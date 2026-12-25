@@ -207,8 +207,8 @@ def main() -> None:
     )
     shutil.rmtree(root / "cache" / "modelscope" / ".lock", ignore_errors=True)
     shutil.copy2(REPOSITORY / "packaging" / "run.bat", root / "run.bat")
-    for notice in ("LICENSE", "NOTICE"):
-        shutil.copy2(REPOSITORY / notice, root / notice)
+    for notice in ("LICENSE", "NOTICE", "packaging/LICENSE.CUTLASS"):
+        shutil.copy2(REPOSITORY / notice, root)
     check(root, python)
     archive = root.with_suffix(".zip")
     print(f"Zipping {root} ({size(root)})", flush=True)

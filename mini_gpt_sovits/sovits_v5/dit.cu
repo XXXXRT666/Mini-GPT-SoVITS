@@ -14,30 +14,18 @@ struct Row {
   int reuse;         // whether this step takes the middle blocks' last residual
   const char *voice; // the voice's keys and values
 };
-D float tanh_approx(float x) {
-  float y;
-  asm("tanh.approx.f32 %0, %1;" : "=f"(y) : "f"(x));
-  return y;
-}
 D float gelu(float x) {
   return .5f * x *
-         (1.f + tanh_approx(.7978845608028654f * (x + .044715f * x * x * x)));
+         (1.f +
+          cutlass::fast_tanh(.7978845608028654f * (x + .044715f * x * x * x)));
 }
-D u32 pack2(float a, float b) {
-#if __CUDA_ARCH__ >= 900
-  u32 d; // one instruction for both halves
-  asm("cvt.rn.f16x2.f32 %0, %1, %2;" : "=r"(d) : "f"(b), "f"(a));
-  return d;
-#else
-  return f2h(a) | f2h(b) << 16;
-#endif
-}
+D __half2 pair(u32 v) { return *(const __half2 *)&v; }
+D u32 bits(const __half2 &v) { return *(const u32 *)&v; }
+D u32 pack2(float a, float b) { return bits(__floats2half2_rn(a, b)); }
 D float low(u32 v) { return h2f(v & 0xffff); }
 D float high(u32 v) { return h2f(v >> 16); }
 D u32 fma2(u32 a, u32 b, u32 c) { // on two halves at once
-  u32 d;
-  asm("fma.rn.f16x2 %0, %1, %2, %3;" : "=r"(d) : "r"(a), "r"(b), "r"(c));
-  return d;
+  return bits(__hfma2(pair(a), pair(b), pair(c)));
 }
 D u32 twice(float x) {
   const u32 h = f2h(x);
@@ -45,58 +33,19 @@ D u32 twice(float x) {
 }
 
 #if WGMMA
-// Barriers of the shared memory slots. A slot is filled by TMA copies or by
-// threads, then read by the warps that multiply, then free again.
-D void barrier_init(u64 *b, int count) {
-  asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;" ::"r"(address(b)),
-               "r"(count)
-               : "memory");
-}
-D void barrier_arrive(u64 *b) {
-  asm volatile("mbarrier.arrive.shared::cta.b64 _, [%0];" ::"r"(address(b))
-               : "memory");
-}
-D void barrier_expect(u64 *b, u32 bytes) {
-  asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" ::"r"(
-                   address(b)),
-               "r"(bytes)
-               : "memory");
-}
-D void barrier_wait(u64 *b, u32 parity) {
-  u32 done;
-  do
-    asm volatile("{ .reg .pred p; mbarrier.try_wait.parity.shared::cta.b64 p, "
-                 "[%1], %2; selp.u32 %0, 1, 0, p; }"
-                 : "=r"(done)
-                 : "r"(address(b)), "r"(parity)
-                 : "memory");
-  while (!done);
-}
-D void barriers_ready() {
-  asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
-}
-D void bulk(void *to, const void *from, u32 bytes, u64 *barrier) {
-  asm volatile("cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::"
-               "bytes [%0], [%1], %2, [%3];" ::"r"(address(to)),
-               "l"(from), "r"(bytes), "r"(address(barrier))
-               : "memory");
-}
+// The shared memory passes through slots with barriers. A slot is filled by TMA
+// copies or by threads, then read by the warps that multiply, then free again.
 // lane 0 of a warp speaks for it
 #define FIRST_LANE ((threadIdx.x & 31) == 0)
 #else
-D void cp_commit() { asm volatile("cp.async.commit_group;" ::: "memory"); }
-template <int PENDING> D void cp_wait_group() {
-  asm volatile("cp.async.wait_group %0;" ::"n"(PENDING) : "memory");
-}
-D u32 address(const void *p) { return (u32)__cvta_generic_to_shared(p); }
 // a 16 x 16 first operand: 16 tokens from `at` of two strips `stride` pieces
 // of 16 bytes apart
 D A4 rows16(const A4 *at, int stride) {
   const int lane = threadIdx.x & 31;
   A4 v;
-  asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
-               : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w)
-               : "r"(address(at + (lane >> 4) * stride + (lane & 15))));
+  cute::SM75_U32x4_LDSM_N::copy(
+      *(const cutlass::uint128_t *)(at + (lane >> 4) * stride + (lane & 15)),
+      v.x, v.y, v.z, v.w);
   return v;
 }
 // the same pieces as second operands: of 8 channels of the first strip x and y,
@@ -104,10 +53,9 @@ D A4 rows16(const A4 *at, int stride) {
 D A4 columns16(const A4 *at, int stride) {
   const int lane = threadIdx.x & 31;
   A4 v;
-  asm volatile(
-      "ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0,%1,%2,%3}, [%4];"
-      : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w)
-      : "r"(address(at + (lane >> 4) * stride + (lane & 15))));
+  cute::SM75_U16x8_LDSM_T::copy(
+      *(const cutlass::uint128_t *)(at + (lane >> 4) * stride + (lane & 15)),
+      v.x, v.y, v.z, v.w);
   return v;
 }
 // 16 rows by COLUMNS strips, over one unit of 16 channels
@@ -238,7 +186,7 @@ D void token_norm(u32 &inverse, u32 &minus, const float2 *sums, int parts) {
     m += v.x, q += v.y;
   }
   m *= 1.f / INPUTS;
-  q = rsqrt(q * (1.f / INPUTS) - m * m + 1e-6f);
+  q = rsqrtf(q * (1.f / INPUTS) - m * m + 1e-6f);
   inverse = twice(q), minus = twice(-m * q);
 }
 
@@ -254,15 +202,12 @@ struct S {
                                // FP8's bias
   __align__(16) u16 affine[2][NORM ? INPUTS : 8]; // scale and shift
   // the chunk is here, normalized, and used
-  __align__(16) u64 arrived[RING], ready[RING], empty[RING];
+  __align__(16) Barrier arrived[RING], ready[RING], empty[RING];
 };
 SHARED(project, sizeof(S))
 #if FP8
 D u32 fp8(u32 a, u32 b) { // two pairs of halves to four bytes
-  u16 x, y;
-  asm("cvt.rn.satfinite.e4m3x2.f16x2 %0, %1;" : "=h"(x) : "r"(a));
-  asm("cvt.rn.satfinite.e4m3x2.f16x2 %0, %1;" : "=h"(y) : "r"(b));
-  return x | (u32)y << 16;
+  return __nv_fp8x2_e4m3(pair(a)).__x | (u32)__nv_fp8x2_e4m3(pair(b)).__x << 16;
 }
 #endif
 extern "C" __global__ void
@@ -271,27 +216,27 @@ project(const char *x, const char *weight, const u16 *bias, char *out,
         const u16 *scale, const u16 *shift, float2 *new_sums, const int *tiles,
         const Row *rows, const float2 *phases, int row_tiles,
         float weight_scale) {
-  launch_next();
+  launch_dependent_grids();
   extern __shared__ __align__(16) char raw[];
   S &s = *(S *)raw;
   const int lane = threadIdx.x & 31, wp = threadIdx.x >> 5,
             g = threadIdx.x >> 7, y = blockIdx.y;
   const char *w = weight + (i64)y * CHUNKS * sizeof(s.b[0]);
   // two arrivals fill a slot, its weights' and its inputs'
-  u64 *const filled = NORM ? s.arrived : s.ready;
+  Barrier *const filled = NORM ? s.arrived : s.ready;
   if (threadIdx.x == WG * 128) {
 #pragma unroll
     for (int i = 0; i < RING; i++) {
-      barrier_init(&filled[i], 2);
+      filled[i].init(2);
       if (NORM)
-        barrier_init(&s.ready[i], PRODUCERS);
-      barrier_init(&s.empty[i], WG * 4);
+        s.ready[i].init(PRODUCERS);
+      s.empty[i].init(WG * 4);
     }
-    barriers_ready();
+    cutlass::arch::fence_barrier_init();
 #pragma unroll
     for (int i = 0; i < HELD; i++) {
-      barrier_expect(&filled[i], sizeof(s.b[0]));
-      bulk(s.b[i], w + (i64)i * sizeof(s.b[0]), sizeof(s.b[0]), &filled[i]);
+      filled[i].arrive_and_expect_tx(sizeof(s.b[0]));
+      bulk(s.b[i], w + (i64)i * sizeof(s.b[0]), sizeof(s.b[0]), filled[i]);
     }
   }
   float acc[NW][4];
@@ -309,14 +254,14 @@ project(const char *x, const char *weight, const u16 *bias, char *out,
     *(A4 *)(s.affine[1] + threadIdx.x * 8) = ldg(shift + threadIdx.x * 8);
   }
   __syncthreads();
-  wait_previous();
+  wait_on_dependent_grids();
   const int count = tiles[0], first = blockIdx.x * WG;
   if (first >= count) {
     if (threadIdx.x == WG * 128)
 #pragma unroll
       for (int i = 0; i < HELD; i++) {
-        barrier_arrive(&filled[i]);
-        barrier_wait(&filled[i], 0);
+        filled[i].arrive();
+        filled[i].wait(0);
       }
     return;
   }
@@ -326,13 +271,13 @@ project(const char *x, const char *weight, const u16 *bias, char *out,
       return;
     const auto fetch = [&](int c) {
       const int slot = c % RING;
-      barrier_expect(&filled[slot], sizeof(s.a[0]));
+      filled[slot].arrive_and_expect_tx(sizeof(s.a[0]));
 #pragma unroll
       for (int i = 0; i < WG; i++)
         bulk(s.a[slot][i],
              x + tiles[1 + min(first + i, count - 1)] * TILE_BYTES(INPUTS) +
                  c * TILE_BYTES(CHUNK),
-             sizeof(s.a[0][0]), &filled[slot]);
+             sizeof(s.a[0][0]), filled[slot]);
     };
     if (me == 0)
 #pragma unroll
@@ -341,10 +286,10 @@ project(const char *x, const char *weight, const u16 *bias, char *out,
     // the thread that copies stays RING - 1 chunks ahead of the normalizing
     const auto refill = [&](int c) {
       const int slot = c % RING;
-      barrier_wait(&s.empty[slot], c / RING - 1 & 1);
-      barrier_expect(&filled[slot], sizeof(s.b[0]));
+      s.empty[slot].wait(c / RING - 1 & 1);
+      filled[slot].arrive_and_expect_tx(sizeof(s.b[0]));
       bulk(s.b[slot], w + (i64)c * sizeof(s.b[0]), sizeof(s.b[0]),
-           &filled[slot]);
+           filled[slot]);
       fetch(c);
     };
 #if NORM
@@ -359,7 +304,7 @@ project(const char *x, const char *weight, const u16 *bias, char *out,
       const int slot = c % RING;
       if (me == 0 && c + LEAD >= RING && c + LEAD < CHUNKS)
         refill(c + LEAD);
-      barrier_wait(&s.arrived[slot], c / RING & 1);
+      s.arrived[slot].wait(c / RING & 1);
 #pragma unroll
       for (int k = 0; k < STRIPS; k++) {
         // a 16-byte piece of 8 channels, and with FP8 the next one with it. The
@@ -384,8 +329,8 @@ project(const char *x, const char *weight, const u16 *bias, char *out,
         const A4 r = {v[0], v[1], v[2], v[3]};
         s.a[slot][mine][k][row] = r;
       }
-      publish_writes();
-      barrier_arrive(&s.ready[slot]);
+      fence_view_async_shared();
+      s.ready[slot].arrive();
     }
 #else
 #pragma unroll 1
@@ -397,8 +342,8 @@ project(const char *x, const char *weight, const u16 *bias, char *out,
 #pragma unroll 1
   for (int c = 0; c < CHUNKS; c++) {
     const int slot = c % RING;
-    barrier_wait(&s.ready[slot], c / RING & 1);
-    begin_wgmma();
+    s.ready[slot].wait(c / RING & 1);
+    warpgroup_arrive();
 #pragma unroll
     for (int u = 0; u < STRIPS; u += 2)
 #if FP8
@@ -408,18 +353,18 @@ project(const char *x, const char *weight, const u16 *bias, char *out,
 #endif
           (acc[0], describe(s.a[slot][g][u], TILE, 8),
            describe(s.b[slot][u], OUT, 8));
-    commit_wgmma();
+    warpgroup_commit_batch();
     if (c > 0) {
-      FINISH_WGMMA(1);
+      warpgroup_wait<1>();
       if (FIRST_LANE)
-        barrier_arrive(&s.empty[(c - 1) % RING]);
+        s.empty[(c - 1) % RING].arrive();
     }
   }
   finish<NW>(acc, s.late, y * NW, tiles[1 + min(first + g, count - 1)],
              (wp & 3) * 16 + (lane >> 2),
              {out, hidden, new_sums, rows, phases, row_tiles}, weight_scale,
              [&] {
-               FINISH_WGMMA(0);
+               warpgroup_wait<0>();
                return first + g < count;
              });
 }
@@ -443,7 +388,7 @@ project(const char *x, const char *weight, const u16 *bias, char *out,
         const u16 *scale, const u16 *shift, float2 *new_sums, const int *tiles,
         const Row *rows, const float2 *phases, int row_tiles,
         float weight_scale) {
-  launch_next();
+  launch_dependent_grids();
   extern __shared__ __align__(16) char raw[];
   S &s = *(S *)raw;
   const int lane = threadIdx.x & 31, wp = threadIdx.x >> 5, wo = wp % WO,
@@ -476,7 +421,7 @@ project(const char *x, const char *weight, const u16 *bias, char *out,
 #endif
   Fragments<UN, COLUMNS / 2> next;
   next.template load<OUT / 16>(w, 0, fragment);
-  wait_previous();
+  wait_on_dependent_grids();
   const int count = tiles[0], first = blockIdx.x * WG;
   if (first >= count)
     return;
@@ -489,7 +434,7 @@ project(const char *x, const char *weight, const u16 *bias, char *out,
              x + tiles[1 + min(first + k, count - 1)] * TILE_BYTES(INPUTS) +
                  c * TILE_BYTES(CHUNK) + piece * 16);
       }
-    cp_commit();
+    cute::cp_async_fence();
   };
 #pragma unroll
   for (int c = 0; c < RING - 1; c++)
@@ -517,7 +462,7 @@ project(const char *x, const char *weight, const u16 *bias, char *out,
 #endif
 #pragma unroll 1
   for (int c = 0; c < CHUNKS; c++) {
-    cp_wait_group<RING - 2>();
+    cute::cp_async_wait<RING - 2>();
     __syncthreads(); // every warp is done with the last chunk's slot
     stage(c + RING - 1);
 #pragma unroll
@@ -615,14 +560,13 @@ D void weigh(const float (*score)[4], A4 *weight, float *peak, float *total,
     top = fmaxf(top, shuffle(top, 1));
     top = fmaxf(top, shuffle(top, 2)) * SCALE;
     top = fmaxf(top, peak[h]);
-    const float decay = exp2_fast(peak[h] - top);
+    const float decay = exp2f(peak[h] - top);
     peak[h] = top;
     float part = 0.f;
 #pragma unroll
     for (int n = 0; n < COUNT; n++) {
       const float *c = score[n] + h * 2;
-      const float p = exp2_fast(c[0] * SCALE - top),
-                  q = exp2_fast(c[1] * SCALE - top);
+      const float p = exp2f(c[0] * SCALE - top), q = exp2f(c[1] * SCALE - top);
       part += p + q;
       (&weight[n / 2].x)[n % 2 * 2 + h] = pack2(p, q);
     }
@@ -651,47 +595,47 @@ D void divide(const float (*sum)[4], const float *total, char *at) {
 struct S {
   __align__(16) char query[QUERIES][PIECE];
   __align__(16) char key[RING][2][PIECE], value[RING][2][PIECE];
-  __align__(16) u64 ready, full[RING], empty[RING];
+  __align__(16) Barrier ready, full[RING], empty[RING];
 };
 SHARED(attend, sizeof(S))
 // The warpgroups multiply in turn, so that they do not all normalize at once:
-// warpgroup g goes on when the one before it has arrived at barrier g + 1.
+// warpgroup g goes on when the one before it has arrived at barrier g.
 D void take_turn(int g) {
   if (QUERIES > 1)
-    asm volatile("bar.sync %0, 256;" ::"r"(g + 1) : "memory");
+    cutlass::arch::NamedBarrier::arrive_and_wait(256, g);
 }
 D void pass_turn(int g) {
   if (QUERIES > 1)
-    asm volatile("bar.arrive %0, 256;" ::"r"((g + 1) % QUERIES + 1) : "memory");
+    cutlass::arch::NamedBarrier::arrive(256, (g + 1) % QUERIES);
 }
 D void multiply_keys(float (*score)[4], const S &s, int g, int slot) {
 #pragma unroll
   for (int k = 0; k < 2; k++)
 #pragma unroll
     for (int u = 0; u < 4; u++)
-      (u ? wgmma : wgmma_zero)(
-          score[k * 8], describe(s.query[g] + u * 2 * TILE * 16, TILE, 8),
-          describe(s.key[slot][k] + u * 2 * TILE * 16, TILE, 8));
+      wgmma(score[k * 8], describe(s.query[g] + u * 2 * TILE * 16, TILE, 8),
+            describe(s.key[slot][k] + u * 2 * TILE * 16, TILE, 8),
+            u ? gmma::ScaleOut::One : gmma::ScaleOut::Zero);
 }
 extern "C" __global__ void attend(const char *projected, char *out,
                                   i64 voice_offset, const int *groups,
                                   const Row *rows, int row_tiles) {
-  launch_next();
+  launch_dependent_grids();
   extern __shared__ __align__(16) char raw[];
   S &s = *(S *)raw;
   const int lane = threadIdx.x & 31, wp = threadIdx.x >> 5,
             g = threadIdx.x >> 7, j = lane & 3, head = blockIdx.y;
   if (threadIdx.x == QUERIES * 128) {
-    barrier_init(&s.ready, 1);
+    s.ready.init(1);
 #pragma unroll
     for (int i = 0; i < RING; i++) {
-      barrier_init(&s.full[i], 1);
-      barrier_init(&s.empty[i], QUERIES * 4);
+      s.full[i].init(1);
+      s.empty[i].init(QUERIES * 4);
     }
-    barriers_ready();
+    cutlass::arch::fence_barrier_init();
   }
   __syncthreads();
-  wait_previous();
+  wait_on_dependent_grids();
   if (blockIdx.x >= groups[0])
     return;
   const int tile = groups[1 + blockIdx.x], row = tile / row_tiles;
@@ -700,24 +644,24 @@ extern "C" __global__ void attend(const char *projected, char *out,
   if (g == QUERIES) { // one warp issues the copies
     if (lane)
       return;
-    barrier_expect(&s.ready, sizeof(s.query));
+    s.ready.arrive_and_expect_tx(sizeof(s.query));
 #pragma unroll
     for (int i = 0; i < QUERIES; i++)
       bulk(s.query[i],
            projected + (tile + i) * TILE_BYTES(3 * WIDTH) + head * PIECE, PIECE,
-           &s.ready);
+           s.ready);
 #pragma unroll 1
     for (int i = 0; i < rounds; i++) {
       const int slot = i % RING;
       if (i >= RING)
-        barrier_wait(&s.empty[slot], i / RING - 1 & 1);
-      barrier_expect(&s.full[slot], 4 * PIECE);
+        s.empty[slot].wait(i / RING - 1 & 1);
+      s.full[slot].arrive_and_expect_tx(4 * PIECE);
 #pragma unroll
       for (int k = 0; k < 2; k++) {
         // an odd one out comes twice
         const char *from = keys.tile(min(i * 2 + k, keys.blocks - 1));
-        bulk(s.key[slot][k], from, PIECE, &s.full[slot]);
-        bulk(s.value[slot][k], from + HEADS * PIECE, PIECE, &s.full[slot]);
+        bulk(s.key[slot][k], from, PIECE, s.full[slot]);
+        bulk(s.value[slot][k], from + HEADS * PIECE, PIECE, s.full[slot]);
       }
     }
     return;
@@ -728,15 +672,15 @@ extern "C" __global__ void attend(const char *projected, char *out,
 #pragma unroll
   for (int n = 0; n < 8; n++)
     sum[n][0] = sum[n][1] = sum[n][2] = sum[n][3] = 0.f;
-  barrier_wait(&s.ready, 0);
-  barrier_wait(&s.full[0], 0);
+  s.ready.wait(0);
+  s.full[0].wait(0);
   if (g)
     take_turn(g);
-  begin_wgmma();
+  warpgroup_arrive();
   multiply_keys(score, s, g, 0);
-  commit_wgmma();
+  warpgroup_commit_batch();
   pass_turn(g);
-  FINISH_WGMMA(0);
+  warpgroup_wait<0>();
 #pragma unroll 1
   for (int i = 0; i < rounds; i++) {
     const int slot = i % RING, next = (i + 1) % RING;
@@ -745,9 +689,9 @@ extern "C" __global__ void attend(const char *projected, char *out,
       hide(score + k * 8, keys.valid(i * 2 + k));
     weigh<16>(score, weight, peak, total, sum);
     if (i + 1 < rounds)
-      barrier_wait(&s.full[next], (i + 1) / RING & 1);
+      s.full[next].wait((i + 1) / RING & 1);
     take_turn(g);
-    begin_wgmma();
+    warpgroup_arrive();
 #pragma unroll
     for (int u = 0; u < 8; u++)
       wgmma_across(sum[0], weight[u],
@@ -755,12 +699,12 @@ extern "C" __global__ void attend(const char *projected, char *out,
     // after the last keys too, for nothing: a branch here would make every
     // wgmma wait for the one before
     multiply_keys(score, s, g, next);
-    commit_wgmma();
+    warpgroup_commit_batch();
     if (i + 1 < rounds || g + 1 < QUERIES)
       pass_turn(g);
-    FINISH_WGMMA(0);
+    warpgroup_wait<0>();
     if (FIRST_LANE)
-      barrier_arrive(&s.empty[slot]);
+      s.empty[slot].arrive();
   }
   if ((tile % row_tiles - 1 + g) * TILE < keys.tokens)
     divide(sum, total,
@@ -776,12 +720,12 @@ SHARED(attend, sizeof(S))
 extern "C" __global__ void attend(const char *projected, char *out,
                                   i64 voice_offset, const int *groups,
                                   const Row *rows, int row_tiles) {
-  launch_next();
+  launch_dependent_grids();
   extern __shared__ __align__(16) char raw[];
   S &s = *(S *)raw;
   const int lane = threadIdx.x & 31, wp = threadIdx.x >> 5, j = lane & 3,
             head = blockIdx.y;
-  wait_previous();
+  wait_on_dependent_grids();
   if (blockIdx.x >= groups[0])
     return;
   const int tile = groups[1 + blockIdx.x], row = tile / row_tiles;
@@ -795,7 +739,7 @@ extern "C" __global__ void attend(const char *projected, char *out,
         cp16(s.value[b % RING][0] + i, from + HEADS * PIECE + i * 16);
       }
     }
-    cp_commit();
+    cute::cp_async_fence();
   };
 #pragma unroll
   for (int b = 0; b < RING - 1; b++)
@@ -821,7 +765,7 @@ extern "C" __global__ void attend(const char *projected, char *out,
 #pragma unroll 1
   for (int b = 0; b < keys.blocks; b++) {
     const int slot = b % RING;
-    cp_wait_group<RING - 2>();
+    cute::cp_async_wait<RING - 2>();
     __syncthreads(); // every warp is done with the last keys' slot
     stage(b + RING - 1);
 #pragma unroll
@@ -862,7 +806,7 @@ extern "C" __global__ void attend(const char *projected, char *out,
 constexpr int GROUPS = 16, REACH = (TAPS - 1) / 2, WINDOW = TILE + TAPS,
               PIECE = 64 * TILE * 2, WIDTH = 1024;
 D float mish(float x) {
-  const float e = exp_fast(fminf(x, 20.f)), t = e * (e + 2.f);
+  const float e = expf(fminf(x, 20.f)), t = e * (e + 2.f);
   return x * __fdiv_rn(t, t + 2.f);
 }
 // a thread's share of the window of a tile
@@ -926,7 +870,7 @@ constexpr int CHUNKS = TAPS / SPAN, HELD = CHUNKS < RING ? CHUNKS : RING;
 struct S {
   __align__(16) A4 window[WG][8][WINDOW];
   __align__(16) A4 b[RING][SPAN][8][64];
-  __align__(16) u64 weight[RING], ready, empty[RING];
+  __align__(16) Barrier weight[RING], ready, empty[RING];
 };
 SHARED(position, sizeof(S))
 extern "C" __global__ void position(const char *x, const char *weight,
@@ -934,24 +878,24 @@ extern "C" __global__ void position(const char *x, const char *weight,
                                     const char *before, float2 *sums,
                                     const int *tiles, const Row *rows,
                                     int row_tiles) {
-  launch_next();
+  launch_dependent_grids();
   extern __shared__ __align__(16) char raw[];
   S &s = *(S *)raw;
   const int lane = threadIdx.x & 31, wp = threadIdx.x >> 5,
             g = threadIdx.x >> 7, group = blockIdx.y, j = lane & 3;
   const char *w = weight + (i64)group * CHUNKS * sizeof(s.b[0]);
   if (threadIdx.x == WG * 128) {
-    barrier_init(&s.ready, WG * 128);
+    s.ready.init(WG * 128);
 #pragma unroll
     for (int i = 0; i < RING; i++) {
-      barrier_init(&s.weight[i], 1);
-      barrier_init(&s.empty[i], WG * 4);
+      s.weight[i].init(1);
+      s.empty[i].init(WG * 4);
     }
-    barriers_ready();
+    cutlass::arch::fence_barrier_init();
 #pragma unroll
     for (int i = 0; i < HELD; i++) {
-      barrier_expect(&s.weight[i], sizeof(s.b[0]));
-      bulk(s.b[i], w + (i64)i * sizeof(s.b[0]), sizeof(s.b[0]), &s.weight[i]);
+      s.weight[i].arrive_and_expect_tx(sizeof(s.b[0]));
+      bulk(s.b[i], w + (i64)i * sizeof(s.b[0]), sizeof(s.b[0]), s.weight[i]);
     }
   }
   float acc[8][4];
@@ -961,13 +905,13 @@ extern "C" __global__ void position(const char *x, const char *weight,
     acc[n][0] = acc[n][2] = low(b), acc[n][1] = acc[n][3] = high(b);
   }
   __syncthreads();
-  wait_previous();
+  wait_on_dependent_grids();
   const int count = tiles[0], first = blockIdx.x * WG;
   if (first >= count) {
     if (threadIdx.x == WG * 128)
 #pragma unroll
       for (int i = 0; i < HELD; i++)
-        barrier_wait(&s.weight[i], 0);
+        s.weight[i].wait(0);
     return;
   }
   if (g == WG) {
@@ -976,37 +920,37 @@ extern "C" __global__ void position(const char *x, const char *weight,
 #pragma unroll 1
     for (int c = RING; c < CHUNKS; c++) {
       const int slot = c % RING;
-      barrier_wait(&s.empty[slot], c / RING - 1 & 1);
-      barrier_expect(&s.weight[slot], sizeof(s.b[0]));
+      s.empty[slot].wait(c / RING - 1 & 1);
+      s.weight[slot].arrive_and_expect_tx(sizeof(s.b[0]));
       bulk(s.b[slot], w + (i64)c * sizeof(s.b[0]), sizeof(s.b[0]),
-           &s.weight[slot]);
+           s.weight[slot]);
     }
     return;
   }
   const int tile = tiles[1 + min(first + g, count - 1)];
   fill(s.window[g], x, tile, row_tiles, rows, group);
-  publish_writes();
-  barrier_arrive(&s.ready);
-  barrier_wait(&s.ready, 0);
+  fence_view_async_shared();
+  s.ready.arrive();
+  s.ready.wait(0);
 #pragma unroll 1
   for (int c = 0; c < CHUNKS; c++) {
     const int slot = c % RING;
-    barrier_wait(&s.weight[slot], c / RING & 1);
-    begin_wgmma();
+    s.weight[slot].wait(c / RING & 1);
+    warpgroup_arrive();
 #pragma unroll
     for (int i = 0; i < SPAN * 4; i++)
       wgmma(acc[0],
             describe(&s.window[g][i % 4 * 2][c * SPAN + i / 4], WINDOW, 8),
             describe(s.b[slot][i / 4][i % 4 * 2], 64, 8));
-    commit_wgmma();
+    warpgroup_commit_batch();
     if (c > 0) {
-      FINISH_WGMMA(1);
+      warpgroup_wait<1>();
       if (FIRST_LANE)
-        barrier_arrive(&s.empty[(c - 1) % RING]);
+        s.empty[(c - 1) % RING].arrive();
     }
   }
   finish(acc, group, tile, (wp & 3) * 16 + (lane >> 2), out, before, sums, [&] {
-    FINISH_WGMMA(0);
+    warpgroup_wait<0>();
     return first + g < count;
   });
 }
@@ -1022,7 +966,7 @@ extern "C" __global__ void position(const char *x, const char *weight,
                                     const char *before, float2 *sums,
                                     const int *tiles, const Row *rows,
                                     int row_tiles) {
-  launch_next();
+  launch_dependent_grids();
   extern __shared__ __align__(16) char raw[];
   S &s = *(S *)raw;
   const int lane = threadIdx.x & 31, token = (threadIdx.x >> 5 & 3) * 16,
@@ -1038,7 +982,7 @@ extern "C" __global__ void position(const char *x, const char *weight,
   }
   Fragments<UN, 4> next;
   next.load<4>(w, 0, 0);
-  wait_previous();
+  wait_on_dependent_grids();
   const int count = tiles[0], first = blockIdx.x * WG;
   if (first >= count)
     return;
@@ -1073,8 +1017,8 @@ extern "C" __global__ void integrate(const u16 *velocity, float *mel, u16 *next,
                                      const int *tiles, const Row *rows,
                                      int row_tiles, int apart, float size,
                                      float guidance) {
-  launch_next();
-  wait_previous();
+  launch_dependent_grids();
+  wait_on_dependent_grids();
   if (blockIdx.x >= tiles[0])
     return;
   const int tile = tiles[1 + blockIdx.x], row = tile / row_tiles,
@@ -1125,10 +1069,10 @@ extern "C" __global__ void compare(const char *input, const char *front,
                                    const char *last, float2 *change,
                                    const int *tiles, const Row *rows,
                                    int row_tiles, int stride) {
-  launch_next();
+  launch_dependent_grids();
   extern __shared__ __align__(16) char raw[];
   Measured &s = *(Measured *)raw;
-  wait_previous();
+  wait_on_dependent_grids();
   if (blockIdx.x >= tiles[0])
     return;
   const int tile = tiles[1 + blockIdx.x], first = (tile % row_tiles - 1) * TILE,
@@ -1164,10 +1108,10 @@ extern "C" __global__ void compare(const char *input, const char *front,
 extern "C" __global__ void choose(const float2 *change, Row *rows, int *work,
                                   int count, int row_tiles, int all,
                                   float threshold) {
-  launch_next();
+  launch_dependent_grids();
   extern __shared__ __align__(16) char raw[];
   Chosen &s = *(Chosen *)raw;
-  wait_previous();
+  wait_on_dependent_grids();
   const int row = threadIdx.x;
   int own = 0;
   if (row < count) {
@@ -1198,10 +1142,10 @@ extern "C" __global__ void settle(const char *input, const char *front,
                                   char *hidden, char *middle, char *last,
                                   float2 *sums, const int *tiles,
                                   const Row *rows, int row_tiles, int stride) {
-  launch_next();
+  launch_dependent_grids();
   extern __shared__ __align__(16) char raw[];
   Added &s = *(Added *)raw;
-  wait_previous();
+  wait_on_dependent_grids();
   if (blockIdx.x >= tiles[0])
     return;
   const int tile = tiles[1 + blockIdx.x], slice = blockIdx.y,

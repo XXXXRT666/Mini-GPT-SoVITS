@@ -163,7 +163,7 @@ attention(const u16 *query, const u16 *key, const u16 *value, const u16 *rel_k,
       if (j == 0)
         s.top[wp][(e >> 1) * 16 + (e & 1) * 8 + g] = x;
     }
-    cp_wait();
+    cute::cp_async_wait<0>();
     __syncthreads();
     float part[4];
 #pragma unroll
@@ -173,7 +173,7 @@ attention(const u16 *query, const u16 *key, const u16 *value, const u16 *rel_k,
       for (int b = 1; b < 32; b <<= 1)
         x = fmaxf(x, shuffle(x, b));
       x = fmaxf(x, peak[r]);
-      const float decay = start ? exp_fast(peak[r] - x) : 0.f;
+      const float decay = start ? expf(peak[r] - x) : 0.f;
       peak[r] = x;
       total[r] *= decay, near[r] *= decay, part[r] = 0.f;
       if (lane == r)
@@ -183,8 +183,7 @@ attention(const u16 *query, const u16 *key, const u16 *value, const u16 *rel_k,
     for (int i = lane; i < padded; i += 32) {
 #pragma unroll
       for (int r = 0; r < 4; r++) {
-        const float e =
-            i < held ? exp_fast(s.score[r * 8 + wp][i] - peak[r]) : 0.f;
+        const float e = i < held ? expf(s.score[r * 8 + wp][i] - peak[r]) : 0.f;
         part[r] += e;
         s.prob[r * 8 + wp][i] = f2h(e);
       }
@@ -216,11 +215,9 @@ attention(const u16 *query, const u16 *key, const u16 *value, const u16 *rel_k,
 #pragma unroll
       for (int n = 0; n < NT; n++) {
         u32 b0, b1;
-        const void *from = s.v[k0 + (lane & 15)] + (n0 + n) * 8;
-        asm volatile(
-            "ldmatrix.sync.aligned.m8n8.x2.trans.shared.b16 {%0,%1}, [%2];"
-            : "=r"(b0), "=r"(b1)
-            : "r"((u32)__cvta_generic_to_shared(from)));
+        cute::SM75_U16x4_LDSM_T::copy(
+            *(const cutlass::uint128_t *)(s.v[k0 + (lane & 15)] + (n0 + n) * 8),
+            b0, b1);
         mma(sums[n], w, b0, b1);
       }
     }
