@@ -59,6 +59,8 @@ MIN_GUIDANCE_RATE = 1e-5
 # note (XXXXRT666): the mel goes through products of 128 channels, the last 28 of them zeros.
 PADDED_MEL = 128
 CACHE_SLICES = 8
+# note (XXXXRT666): the 32-bit words of a Row in dit.cu.
+ROW_FIELDS = 6
 NEAR_FRAMES = POSITION_KERNEL_SIZE - 1
 TEXT_REACH = CONVNEXT_KERNEL_SIZE // 2
 PLAIN, GELU, GATED, ROTARY, ADDED = range(5)
@@ -248,7 +250,7 @@ class Place:
 
 @dataclass(frozen=True)
 class Schedule:
-    """One way to integrate: the modulations of its steps, the row distance between a sentence and its copy without guidance (0 when unguided), how many sets of keys and values a voice needs, how many blocks run on every step, and the captured graphs by their number of tiles."""
+    """One way to integrate: the modulations of its steps, the row distance between a sentence and its copy without guidance (0 when unguided), how many sets of keys and values a voice needs, how many blocks run on every step, and the captured graphs: of the steps by their number of tiles and of what comes before them by the number of sentences."""
 
     flow_steps: int
     guidance_rate: float
@@ -259,14 +261,16 @@ class Schedule:
     final_modulations: list[list[torch.Tensor]]
     front_blocks: int
     graphs: dict[int, torch.cuda.CUDAGraph]
+    start_graphs: dict[int, torch.cuda.CUDAGraph]
 
 
 @dataclass(frozen=True)
 class Context:
-    """What the first `frames` frames of a voice leave to the convolutions and norms of the frames after them."""
+    """What the first `frames` frames of a voice leave to the frames after them: for each block of the text embedding the last inputs of its convolution [blocks, 3, 512] and the squared norms so far [blocks, 1024], and the last inputs of the position convolutions [branches, 30, 1024]."""
 
     frames: int
-    text: list[tuple[torch.Tensor, torch.Tensor]]
+    left: torch.Tensor
+    squares: torch.Tensor
     near: torch.Tensor
 
 
@@ -290,17 +294,16 @@ def embed_text(
     embedding: TextEmbedding,
     conditioning: torch.Tensor,
     valid_mask: torch.Tensor | None,
-    starts: list[int],
-    contexts: list[tuple[torch.Tensor, torch.Tensor]] | None,
+    starts: torch.Tensor,
+    context: tuple[torch.Tensor, torch.Tensor] | None,
     kept_frames: tuple[int, ...] = (),
-) -> tuple[torch.Tensor, dict[int, list[tuple[torch.Tensor, torch.Tensor]]]]:
-    """Text embedding of [rows, frames, channels] that follow frames seen before.
+) -> tuple[torch.Tensor, dict[int, tuple[torch.Tensor, torch.Tensor]]]:
+    """Text embedding of [rows, frames, channels], of which row i follows starts[i] frames seen before.
 
-    A context holds, for every block, the last inputs of its convolution and the squared norms so far. kept_frames asks for the contexts after that many frames."""
+    Those have left a context, the first two tensors of a Context with a row for every sentence. kept_frames asks for the contexts after that many of the frames given here."""
     rows, frames, channels = conditioning.shape
-    device = conditioning.device
-    positions = torch.tensor(starts, device="cpu").to(device, non_blocking=True)[:, None]
-    positions = (positions + torch.arange(frames, device=device)).clamp(max=TEXT_MAX_POSITIONS - 1)
+    positions = starts[:, None] + torch.arange(frames, device=conditioning.device)
+    positions = positions.clamp(max=TEXT_MAX_POSITIONS - 1)
     states = conditioning + embedding.sinusoidal_positions[positions].to(conditioning.dtype)
     kept: dict[int, list[tuple[torch.Tensor, torch.Tensor]]] = {count: [] for count in kept_frames}
     empty = states.new_zeros(rows, TEXT_REACH, channels)
@@ -309,7 +312,7 @@ def embed_text(
             states = states * valid_mask
         else:
             pass
-        left = contexts[index][0] if contexts is not None else empty
+        left = context[0][:, index] if context is not None else empty
         mixed = F.conv1d(
             torch.cat((left, states, empty), 1).transpose(1, 2),
             block.dwconv.weight,
@@ -322,19 +325,23 @@ def embed_text(
         else:
             pass
         squares = mixed.float().square()
-        for count, layers in kept.items():
+        for count, blocks in kept.items():
             before = torch.cat((empty, states[:, :count]), 1)[:, -TEXT_REACH:]
-            layers.append((before, squares[:, :count].sum(1, keepdim=True)))
+            blocks.append((before, squares[:, :count].sum(1)))
         total = squares.sum(1, keepdim=True)
-        if contexts is not None:
-            total = total + contexts[index][1]
+        if context is not None:
+            total = total + context[1][:, index, None]
         else:
             pass
         norms = total.sqrt()
         relative = (norms / (norms.mean(-1, keepdim=True) + GLOBAL_RESPONSE_NORM_EPSILON)).to(mixed.dtype)
         mixed = block.grn.gamma * (mixed * relative) + block.grn.beta + mixed
         states = states + block.pwconv2(mixed)
-    return states, kept
+    contexts = {
+        count: (torch.stack([left for left, _ in blocks], 1), torch.stack([squares for _, squares in blocks], 1))
+        for count, blocks in kept.items()
+    }
+    return states, contexts
 
 
 class FlowSampler:
@@ -370,6 +377,13 @@ class FlowSampler:
         self.velocity = half(tiles, PADDED_MEL // 8, TILE, 8)
         self.noisy = half(tiles, PADDED_MEL // 8, TILE, 8)
         self.mel = torch.zeros(tiles, PADDED_MEL // 8, TILE, 8, device=self.device)
+        frames, blocks = (ROW_TILES - 1) * TILE, estimator.text_embed.text_blocks
+        self.features = half(rows, frames, TEXT_CHANNELS)
+        self.tail_mel = half(rows, TAIL_FRAMES, MEL_CHANNELS)
+        self.noise = torch.zeros(rows, MEL_CHANNELS, frames, device=self.device)
+        self.left = half(rows, len(blocks), TEXT_REACH, TEXT_CHANNELS)
+        self.squares = torch.zeros(rows, len(blocks), blocks[0].pwconv1.out_features, device=self.device)
+        self.near = half(rows, 2, NEAR_FRAMES, HIDDEN_CHANNELS)
         gated = [layout for shape in (ATTENTION_OUT, REDUCE) for _, layout in shape.layouts]
         parts = max(POSITION_GROUPS, *(HIDDEN_CHANNELS // layout.sum_channels for layout in gated))
         self.sums = torch.zeros(tiles, parts, TILE, 2, device=self.device)
@@ -387,10 +401,8 @@ class FlowSampler:
         ).contiguous()
         self.null = ctypes.c_void_p(0)
         # note (XXXXRT666): the rows, the tiles, and the tiles with the one before each target, for the first convolution.
-        self.control = torch.zeros(6 * rows + 2 * (1 + tiles), dtype=torch.int32, device=self.device)
-        self.row_table = self.control[: 6 * rows]
-        self.tile_list = self.control[6 * rows : 6 * rows + 1 + tiles]
-        self.near_list = self.control[6 * rows + 1 + tiles :]
+        self.control = torch.zeros(ROW_FIELDS * rows + 2 * (1 + tiles), dtype=torch.int32, device=self.device)
+        self.row_table, self.tile_list, self.near_list = self.control.split((ROW_FIELDS * rows, 1 + tiles, 1 + tiles))
         wgmma = kernel_target().wgmma
         self.attend = Kernel(
             SOURCE,
@@ -419,6 +431,7 @@ class FlowSampler:
                 [[list(block) for block in step] for step in modulations.blocks.contiguous()],
                 [list(step) for step in modulations.final.contiguous()],
                 self.cache.front_block_count(flow_steps),
+                {},
                 {},
             )
             self.schedules.put(key, schedule)
@@ -590,6 +603,38 @@ class FlowSampler:
         else:
             return parts
 
+    def start(self, schedule: Schedule, rows: int) -> None:
+        """Condition, noise and the frames before the target, out of what sample() has uploaded for the first `rows` sentences."""
+        estimator = self.estimator
+        frames = self.features.shape[1]
+        # note (XXXXRT666): the first columns of a row that upload_rows writes.
+        tokens, seen, still = self.row_table.view(-1, ROW_FIELDS)[:rows, :3].unbind(1)
+        index = torch.arange(frames, device=self.device)
+        going_on = (index < still[:, None])[..., None]
+        text, _ = embed_text(
+            estimator.text_embed,
+            self.features[:rows],
+            (index < tokens[:, None])[..., None],
+            seen,
+            (self.left[:rows], self.squares[:rows]),
+        )
+        prompt = self.tail_mel[:rows] * going_on[:, :TAIL_FRAMES]
+        prompt = F.pad(prompt, (0, 0, 0, frames - TAIL_FRAMES))
+        noise = self.noise[:rows].transpose(1, 2) * NOISE_TEMPERATURE * ~going_on
+        noise = tiled(F.pad(noise, (0, PADDED_MEL - MEL_CHANNELS)), ROW_TILES - 1)
+        near = F.pad(self.near[:rows], (0, 0, TILE - NEAR_FRAMES, 0))
+        for branch in range(schedule.branches):
+            first = branch * schedule.apart * ROW_TILES
+            condition, entered, noisy = (
+                buffer[first : first + rows * ROW_TILES].unflatten(0, (rows, -1))
+                for buffer in (self.condition, self.entered, self.noisy)
+            )
+            states = estimator.input_embed.project_condition(prompt if branch == 0 else torch.zeros_like(prompt), text)
+            condition[:, 1:] = tiled(states, ROW_TILES - 1)
+            entered[:, 0] = tiled(near[:, branch], 1)[:, 0]
+            noisy[:, 1:] = noise.to(self.dtype)
+        self.mel[: rows * ROW_TILES].unflatten(0, (rows, -1))[:, 1:] = noise
+
     def run_steps(self, schedule: Schedule, capacity: int) -> None:
         place = Place(capacity, ROW_TILES, self.row_table, self.tile_list)
         near = Place(capacity + min(capacity, self.max_rows), ROW_TILES, self.row_table, self.near_list)
@@ -612,7 +657,7 @@ class FlowSampler:
 
     @torch.inference_mode()
     def capture(self, schedule: Schedule) -> None:
-        """One graph for every number of tiles in CAPACITIES that a batch can reach."""
+        """One graph for every number of tiles in CAPACITIES that a batch can reach, and one to start every power of two of sentences."""
         stream = torch.cuda.Stream(device=self.device)
         stream.wait_stream(torch.cuda.current_stream(self.device))
         pool = torch.cuda.graph_pool_handle()
@@ -622,6 +667,14 @@ class FlowSampler:
             with torch.cuda.graph(graph, stream=stream, pool=pool, capture_error_mode="thread_local"):
                 self.run_steps(schedule, capacity)
             schedule.graphs[capacity] = graph
+        sentences = self.max_rows // schedule.branches
+        for rows in (*(1 << power for power in range((sentences - 1).bit_length())), sentences):
+            # note (XXXXRT666): the libraries behind PyTorch's operators set themselves up on their first call, which a capture does not allow.
+            self.start(schedule, rows)
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph, stream=stream, pool=pool, capture_error_mode="thread_local"):
+                self.start(schedule, rows)
+            schedule.start_graphs[rows] = graph
 
     def upload_rows(self, rows: list[tuple[int, int, int, int, int]], row_tiles: int) -> int:
         """Upload (row, tokens, prefix, still tokens, address of the voice) of every row and the lists of their tiles, and return the number of tiles."""
@@ -629,7 +682,7 @@ class FlowSampler:
         tiles: list[int] = []
         near: list[int] = []
         for row, tokens, prefix, still, address in rows:
-            struct.pack_into("<iiiiQ", table, row * 24, tokens, prefix, still, 0, address)
+            struct.pack_into("<iiiiQ", table, row * ROW_FIELDS * 4, tokens, prefix, still, 0, address)
             first = row * row_tiles
             own = range(first + 1, first + 1 + -(-tokens // TILE))
             tiles.extend(own)
@@ -654,7 +707,8 @@ class FlowSampler:
         clean = mel.transpose(1, 2)
         prompt = torch.cat((clean, torch.zeros_like(clean)), 1).to(dtype)
         kept_frames = frames, max(0, frames - TAIL_FRAMES)
-        text, contexts = embed_text(estimator.text_embed, conditioning, None, [0], None, kept_frames)
+        start = torch.zeros(1, dtype=torch.long, device=self.device)
+        text, contexts = embed_text(estimator.text_embed, conditioning, None, start, None, kept_frames)
         condition = [estimator.input_embed.project_condition(prompt, text)]
         if branches == 2:
             condition.append(estimator.input_embed.project_condition(torch.zeros_like(prompt), text))
@@ -695,7 +749,8 @@ class FlowSampler:
                 parts = self.run_block(schedule, place, step, block, parts, source, self.hidden, keys[:, index, block])
         padded = F.pad(states, (0, 0, NEAR_FRAMES, 0))
         first, later = (
-            Context(count, contexts[count], padded[:, count : count + NEAR_FRAMES]) for count in kept_frames
+            Context(count, left[0], squares[0], padded[:, count : count + NEAR_FRAMES].clone())
+            for count, (left, squares) in contexts.items()
         )
         return Voice(keys, first, later)
 
@@ -711,51 +766,32 @@ class FlowSampler:
     ) -> torch.Tensor:
         """Mel [rows, 100, frames] of target features [rows, 512, frames]. previous holds the features and the mel of the last chunk's end, which this one goes on from."""
         rows, _, frames = features.shape
-        estimator, dtype = self.estimator, self.dtype
         tail = previous[0].shape[-1] if previous is not None else 0
         contexts = [voice.later if tail else voice.first for voice in voices]
-        prompt = features.new_zeros(rows, tail + frames, MEL_CHANNELS, dtype=dtype)
+        self.features[:rows, tail : tail + frames].copy_(features.transpose(1, 2))
         if previous is not None:
-            features = torch.cat((previous[0], features), -1)
-            prompt[:, :tail] = previous[1].transpose(1, 2)
+            self.features[:rows, :tail].copy_(previous[0].transpose(1, 2))
+            self.tail_mel[:rows].copy_(previous[1].transpose(1, 2))
         else:
             pass
+        torch.stack([context.left for context in contexts], out=self.left[:rows])
+        torch.stack([context.squares for context in contexts], out=self.squares[:rows])
+        torch.stack([context.near for context in contexts], out=self.near[:rows, : schedule.branches])
         tokens = [tail + length for length in lengths]
-        valid = torch.tensor(tokens, device="cpu").to(self.device, non_blocking=True)
-        mask = (torch.arange(tail + frames, device=self.device) < valid[:, None])[..., None]
-        text, _ = embed_text(
-            estimator.text_embed,
-            features.transpose(1, 2).to(dtype),
-            mask,
-            [context.frames for context in contexts],
+        self.noise[:rows, :, : tail + frames].copy_(sample_noise(MEL_CHANNELS, tokens, generators, self.device))
+        used_tiles = self.upload_rows(
             [
-                (torch.cat([left for left, _ in layer]), torch.cat([squares for _, squares in layer]))
-                for layer in zip(*(context.text for context in contexts))
-            ],
-        )
-        noise = sample_noise(MEL_CHANNELS, tokens, generators, self.device) * NOISE_TEMPERATURE
-        noise[..., :tail] = 0
-        noise = tiled(F.pad(noise.transpose(1, 2), (0, PADDED_MEL - MEL_CHANNELS)), ROW_TILES - 1)
-        table: list[tuple[int, int, int, int, int]] = []
-        for branch in range(schedule.branches):
-            start = branch * schedule.apart
-            states = estimator.input_embed.project_condition(prompt if branch == 0 else torch.zeros_like(prompt), text)
-            used = slice(start * ROW_TILES, (start + rows) * ROW_TILES)
-            condition = self.condition[used].unflatten(0, (rows, -1))
-            condition[:, 1:] = tiled(states, ROW_TILES - 1)
-            near = torch.cat([context.near[branch : branch + 1] for context in contexts])
-            near = tiled(F.pad(near, (0, 0, TILE - NEAR_FRAMES, 0)), 1)[:, 0]
-            self.entered[used].unflatten(0, (rows, -1))[:, 0] = near
-            self.noisy[used].unflatten(0, (rows, -1))[:, 1:] = noise.to(dtype)
-            table.extend(
-                (start + row, tokens[row], contexts[row].frames, tail, voice.keys[branch].data_ptr())
+                (branch * schedule.apart + row, tokens[row], contexts[row].frames, tail, voice.keys[branch].data_ptr())
+                for branch in range(schedule.branches)
                 for row, voice in enumerate(voices)
-            )
-        self.mel[: rows * ROW_TILES].unflatten(0, (rows, -1))[:, 1:] = noise
-        used_tiles = self.upload_rows(table, ROW_TILES)
+            ],
+            ROW_TILES,
+        )
         if schedule.graphs:
+            next(graph for capacity, graph in schedule.start_graphs.items() if capacity >= rows).replay()
             next(graph for capacity, graph in schedule.graphs.items() if capacity >= used_tiles).replay()
         else:
+            self.start(schedule, rows)
             self.run_steps(schedule, used_tiles)
         mel = self.mel[: rows * ROW_TILES].unflatten(0, (rows, -1))[:, 1:].transpose(2, 3)
         return mel.reshape(rows, -1, PADDED_MEL)[:, tail : tail + frames, :MEL_CHANNELS].transpose(1, 2)

@@ -46,15 +46,15 @@ def test_tiled_keeps_strips_of_eight_channels_together() -> None:
 
 def test_embed_text_matches_the_module(embedding: TextEmbedding) -> None:
     conditioning = torch.randn(2, 60, TEXT_CHANNELS)
-    actual, _ = embed_text(embedding, conditioning, None, [0, 0], None)
+    actual, _ = embed_text(embedding, conditioning, None, torch.zeros(2, dtype=torch.long), None)
     torch.testing.assert_close(actual, embedding(conditioning, None), atol=1e-4, rtol=1e-4)
 
 
 def test_embed_text_ignores_the_padding_of_a_shorter_row(embedding: TextEmbedding) -> None:
     conditioning, lengths = torch.randn(2, 60, TEXT_CHANNELS), torch.tensor([60, 41])
     mask = (torch.arange(60) < lengths[:, None])[..., None]
-    together, _ = embed_text(embedding, conditioning, mask, [0, 0], None)
-    alone, _ = embed_text(embedding, conditioning[1:, :41], None, [0], None)
+    together, _ = embed_text(embedding, conditioning, mask, torch.zeros(2, dtype=torch.long), None)
+    alone, _ = embed_text(embedding, conditioning[1:, :41], None, torch.zeros(1, dtype=torch.long), None)
     torch.testing.assert_close(together[1, :41], alone[0], atol=1e-4, rtol=1e-4)
 
 
@@ -62,8 +62,8 @@ def test_embed_text_goes_on_from_a_context(embedding: TextEmbedding) -> None:
     """The first block of the later frames sees the same convolution inputs and norms as in one pass over all frames."""
     embedding.text_blocks = embedding.text_blocks[:1]
     conditioning = torch.randn(1, 80, TEXT_CHANNELS)
-    whole, kept = embed_text(embedding, conditioning, None, [0], None, (50,))
-    later, _ = embed_text(embedding, conditioning[:, 50:], None, [50], kept[50])
+    whole, kept = embed_text(embedding, conditioning, None, torch.zeros(1, dtype=torch.long), None, (50,))
+    later, _ = embed_text(embedding, conditioning[:, 50:], None, torch.tensor([50]), kept[50])
     torch.testing.assert_close(later, whole[:, 50:], atol=1e-4, rtol=1e-4)
 
 
