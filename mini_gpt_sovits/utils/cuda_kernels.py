@@ -80,6 +80,12 @@ def kernel_target(device: torch.device | None = None) -> Target:
     return TARGETS[torch.cuda.get_device_capability(device)[0]]
 
 
+@functools.cache
+def processor_count(device: torch.device | None = None) -> int:
+    """The SMs of the device, by default the current one. Launches are cut into blocks so that each SM has one."""
+    return torch.cuda.get_device_properties(device).multi_processor_count
+
+
 def supports_cuda_kernels(device: torch.device) -> bool:
     """Whether the .cu kernels run on this device; without them the PyTorch and Triton paths do the work. MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS=1 turns them off."""
     return (

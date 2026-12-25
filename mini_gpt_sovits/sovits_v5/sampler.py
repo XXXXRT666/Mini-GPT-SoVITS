@@ -33,7 +33,7 @@ from mini_gpt_sovits.sovits_v5.dit_embeddings import (
     TextEmbedding,
 )
 from mini_gpt_sovits.sovits_v5.mel import MEL_CHANNELS
-from mini_gpt_sovits.utils.cuda_kernels import Kernel, kernel_target, pack_fragments
+from mini_gpt_sovits.utils.cuda_kernels import Kernel, kernel_target, pack_fragments, processor_count
 from mini_gpt_sovits.utils.lru_cache import TensorLruCache
 
 
@@ -66,6 +66,8 @@ TEXT_REACH = CONVNEXT_KERNEL_SIZE // 2
 PLAIN, GELU, GATED, ROTARY, ADDED = range(5)
 # note (XXXXRT666): most of them are the largest number of tiles whose blocks have an SM each on a GPU with 132.
 CAPACITIES = (5, 8, 11, 16, 22, 33, 44, 66, 88, 132, 176)
+# note (XXXXRT666): the SMs of an H200, for which the limits of the layouts below are written.
+MEASURED_PROCESSORS = 132
 
 
 @dataclass(frozen=True)
@@ -122,9 +124,14 @@ class WarpLayout:
         )
 
 
+def pick[Cut](cuts: tuple[tuple[int, Cut], ...], tiles: int, processors: int) -> Cut:
+    """The first cut whose limit holds these tiles. Most limits are the largest number of tiles whose blocks have an SM each, so they scale with the SMs of the GPU. Only 132 SMs have been measured."""
+    return next(cut for limit, cut in cuts if tiles * MEASURED_PROCESSORS <= limit * processors)
+
+
 @dataclass(frozen=True)
 class Shape:
-    """A product of dit.cu, and its layouts by the most tiles each is good for, with and without wgmma."""
+    """A product of dit.cu, and its layouts by the most tiles each is good for on an H200, with and without wgmma."""
 
     inputs: int
     outputs: int
@@ -139,7 +146,7 @@ class Shape:
         return self.wgmma_layouts if kernel_target().wgmma else self.warp_layouts
 
     def layout(self, tiles: int) -> Layout | WarpLayout:
-        return next(layout for limit, layout in self.layouts if tiles <= limit)
+        return pick(self.layouts, tiles, processor_count())
 
 
 ANY = 1 << 30
@@ -174,20 +181,22 @@ EXPAND = Shape(
 REDUCE = Shape(2048, 1024, GATED, GATED_LAYOUTS, WARP_LAYOUTS)
 ENTER = Shape(PADDED_MEL, 1024, ADDED, ((ANY, Layout(128, 1, 2)),), WARP_LAYOUTS)
 LEAVE = Shape(1024, PADDED_MEL, PLAIN, ((ANY, Layout(128, 1, 6, 2)),), WARP_LAYOUTS, normalized=True)
-# note (XXXXRT666): warpgroups a block, slots and taps a slot, by the most tiles.
+# note (XXXXRT666): warpgroups a block, slots and taps a slot, by the most tiles on an H200.
 POSITION_LAYOUTS = ((36, (1, 3, 4)), (ANY, (2, 3, 2)))
+# note (XXXXRT666): without wgmma, how many units of 16 inputs the weights are ahead.
+WARP_POSITION_AHEAD = ((22, 4), (ANY, 2))
 
 
 @functools.cache
 def position_kernel(tiles: int, last: bool) -> tuple[Kernel, int]:
     """The kernel for that many tiles, and how many of them a block takes."""
     if kernel_target().wgmma:
-        groups, ring, span = next(cut for limit, cut in POSITION_LAYOUTS if tiles <= limit)
+        groups, ring, span = pick(POSITION_LAYOUTS, tiles, processor_count())
         layout: tuple[str, ...]
         layout = f"RING={ring}", f"SPAN={span}"
         threads, wgmma = groups * 128 + 32, HIDDEN_CHANNELS // POSITION_GROUPS
     else:
-        groups, layout = 1, (f"UN={4 if tiles <= 22 else 2}",)
+        groups, layout = 1, (f"UN={pick(WARP_POSITION_AHEAD, tiles, processor_count())}",)
         threads, wgmma = groups * 128, 0
     defines = "TAPS=32", f"LAST={int(last)}", f"WG={groups}", *layout
     return Kernel(SOURCE, "position", *defines, threads=threads, wgmma=wgmma), groups

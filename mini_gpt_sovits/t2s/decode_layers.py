@@ -14,10 +14,10 @@ import torch
 
 from mini_gpt_sovits.t2s.kv_pool import KVPool
 from mini_gpt_sovits.t2s.model import GPTSoVITSTextToSemanticModel
-from mini_gpt_sovits.utils.cuda_kernels import Kernel, Target, kernel_target, pack_fragments
+from mini_gpt_sovits.utils.cuda_kernels import Kernel, Target, kernel_target, pack_fragments, processor_count
 
 
-HEADS, HEAD_DIM, WIDTH = 16, 32, 512
+HEADS, HEAD_DIM, WIDTH, HIDDEN_UNITS = 16, 32, 512, 2048
 LOGIT_TILE = 128
 GROUP_ROWS = 8
 TABLE_HEAD = 8  # HEAD of decode.cu
@@ -39,32 +39,38 @@ class Layout:
     """Units of the hidden layer in an MLP block."""
 
 
-def layout(rows: int, target: Target) -> Layout:
-    """The fastest cut of each batch size at about 300 cached tokens a row (H200, with the features of the target). Only Hopper has more than 100 KB of shared memory for a block."""
+def attention_window(head_rows: int, target: Target) -> int:
+    """Whole windows of 512 tokens as long as shared memory has room for them."""
     if not target.dependent:
-        if rows <= 8:
-            return Layout(1, 0, 1, 32)
-        elif rows <= 16:
-            return Layout(2, 0, 1, 64)
-        elif rows <= 32:
-            return Layout(4, 0, 1, 64)
-        else:
-            return Layout(8, 0, 2, 64)
-    elif not target.large_shared:
-        if rows <= 8:
-            return Layout(1, 512, 1, 64)
-        elif rows <= 16:
-            return Layout(2, 256, 1, 64)
-        else:
-            return Layout(4, 128, 1 if rows <= 32 else 2, 64)
-    elif rows <= 4:
-        return Layout(1, 512, 1, 64)
-    elif rows <= 16:
-        return Layout(2, 512, 1, 64)
-    elif rows <= 32:
-        return Layout(4, 320, 1, 64)
+        return 0
+    elif target.large_shared:
+        return 320 if head_rows == 4 else 512
     else:
-        return Layout(4, 320, 2, 64)
+        return 512 // head_rows
+
+
+def layout(rows: int, target: Target, processors: int) -> Layout:
+    """Cut a batch so that every SM has a block, and give a block more rows only when there are more blocks than SMs. With 132 SMs these are the fastest cuts at about 300 cached tokens a row (H200, with the features of each target). Other numbers of SMs have not been measured."""
+    row_groups = -(-rows // GROUP_ROWS)
+    # note (XXXXRT666): the logits of four groups would take more than the 99 KB of shared memory that a GeForce GPU has for a block.
+    groups = 2 if row_groups > 1 and row_groups * HIDDEN_UNITS // 64 > processors else 1
+    if target.dependent:
+        # note (XXXXRT666): two rows with whole windows a block beat one row on the H200 as soon as one row a block keeps more than half of the SMs busy.
+        shares_head = target.large_shared and rows > 1 and HEADS * rows > processors // 2
+        head_rows, most_head_rows, units = 2 if shares_head else 1, 4, 64
+    else:
+        # note (XXXXRT666): blocks of half the hidden units were faster for one group of rows.
+        spreads = row_groups == 1 and HIDDEN_UNITS // 32 <= processors
+        head_rows, most_head_rows, units = 1, 8, 32 if spreads else 64
+    while head_rows < min(rows, most_head_rows) and HEADS * -(-rows // head_rows) > processors:
+        head_rows *= 2
+    return Layout(head_rows, attention_window(head_rows, target), groups, units)
+
+
+def kernel_defines(rows: int, cut: Layout) -> tuple[str, ...]:
+    """The macros of decode.cu for this many rows. All kernels of a step take the same ones, so that they are in one module: a launch that follows a kernel of another module costs about 0.45 us more (H200)."""
+    norm_rows = 1 << (rows - 1).bit_length() if rows <= 4 else GROUP_ROWS
+    return f"RA={cut.head_rows}", f"PA={cut.window}", f"NT={cut.groups}", f"NR={norm_rows}", f"UT={cut.units}"
 
 
 def supports_decode_layers(model: GPTSoVITSTextToSemanticModel) -> bool:
@@ -72,7 +78,7 @@ def supports_decode_layers(model: GPTSoVITSTextToSemanticModel) -> bool:
     config = model.config
     return (
         (config.num_attention_heads, config.head_dim, config.hidden_size) == (HEADS, HEAD_DIM, WIDTH)
-        and model.layers[0].up_projection.out_features == 4 * WIDTH
+        and model.layers[0].up_projection.out_features == HIDDEN_UNITS
         and model.position_table.dtype == torch.float16
     )
 
@@ -100,7 +106,7 @@ class DecodeLayers:
 
     def __init__(self, model: GPTSoVITSTextToSemanticModel) -> None:
         self.model = model
-        self.target = kernel_target()
+        self.target, self.processors = kernel_target(), processor_count()
         # note (XXXXRT666): bytes of the next kernel's weights. All of them are up to 3% slower on an H200, and the L2 cache of the 30 series has only 2 to 6 MB.
         self.prefetch_limit = 1 << 20
         # note (XXXXRT666): the weights of one kernel lie together, so that the kernel before it can prefetch them as one range.
@@ -121,16 +127,8 @@ class DecodeLayers:
         model, layers, indices = self.model, self.model.layers, pool.req_to_token
         rows, vocabulary = logits.shape
         max_row = indices.shape[0] - 1
-        cut = layout(rows, self.target)
-        # note (XXXXRT666): one module for the whole step. A launch that follows a kernel of another module costs about 0.45 us more (H200).
-        norm_rows = 1 << (rows - 1).bit_length() if rows <= 4 else GROUP_ROWS
-        defines = (
-            f"RA={cut.head_rows}",
-            f"PA={cut.window}",
-            f"NT={cut.groups}",
-            f"NR={norm_rows}",
-            f"UT={cut.units}",
-        )
+        cut = layout(rows, self.target, self.processors)
+        defines = kernel_defines(rows, cut)
         embed, attention, mlp, head = (decode_kernel(name, *defines) for name in ("embed", "attention", "mlp", "head"))
         padded = -(-rows // GROUP_ROWS) * GROUP_ROWS
         device = logits.device
@@ -195,7 +193,7 @@ class DecodeLayers:
             norm = layer.attention_norm
             following = self.attention[index + 1] if index + 1 < len(layers) else (self.head,)
             mlp(
-                (mlp_rows, layer.up_projection.out_features // cut.units),
+                (mlp_rows, HIDDEN_UNITS // cut.units),
                 hidden[now],
                 attention_sums[now],
                 layer.output_projection.bias,

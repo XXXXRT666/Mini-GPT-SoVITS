@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The compiled kernels and the weight layouts they read; running them needs a GPU."""
 
+import itertools
 import struct
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import torch.nn.functional as F
 from mini_gpt_sovits import nn
 from mini_gpt_sovits.sovits.conv import WarpTile, pack_tiles, pack_weight, upsampling_weight, warp_window
 from mini_gpt_sovits.sovits_v5 import dit, sampler
-from mini_gpt_sovits.t2s.decode_layers import MAX_DECODE_LAYER_ROWS, layout
+from mini_gpt_sovits.t2s.decode_layers import MAX_DECODE_LAYER_ROWS, Layout, kernel_defines, layout
 from mini_gpt_sovits.utils.compile_kernels import compile_job, compile_jobs, find_nvrtc, listed_variants
 from mini_gpt_sovits.utils.cuda_kernels import (
     PACKAGE,
@@ -68,10 +69,30 @@ def test_pack_tiles_holds_the_units_of_pack_weight() -> None:
 
 
 @pytest.mark.parametrize("target", TARGETS.values(), ids=lambda target: target.architecture)
-def test_layouts_fit_the_attention_window(target: Target) -> None:
-    for rows in range(1, MAX_DECODE_LAYER_ROWS + 1):
-        cut = layout(rows, target)
+def test_decode_layouts_follow_the_number_of_processors(target: Target) -> None:
+    """No block has more rows than the batch needs, and every kernel they take is listed."""
+    alike = target.architecture, "t2s/decode.cu"
+    listed = {variant.defines for variant in listed_variants() if (variant.target, variant.file) == alike}
+    for processors, rows in itertools.product(range(1, 257), range(1, MAX_DECODE_LAYER_ROWS + 1)):
+        cut = layout(rows, target, processors)
         assert 8 % cut.head_rows == 0 and cut.window % 64 == 0 and bool(cut.window) == target.dependent
+        assert cut.head_rows < 2 * rows and cut.groups <= -(-rows // 8)
+        assert kernel_defines(rows, cut) in listed
+
+
+def test_decode_layouts_of_an_h200_are_the_measured_ones() -> None:
+    rows = (1, 4, 5, 8, 9, 16, 17, 32, 33, 64)
+    small = [(1, 512, 1, 64)] * 4 + [(2, 256, 1, 64)] * 2 + [(4, 128, 1, 64)] * 2 + [(4, 128, 2, 64)] * 2
+    large = [(1, 512, 1, 64)] * 2 + [(2, 512, 1, 64)] * 4 + [(4, 320, 1, 64)] * 2 + [(4, 320, 2, 64)] * 2
+    ordinary = [(1, 0, 1, 32)] * 4 + [(2, 0, 1, 64)] * 2 + [(4, 0, 1, 64)] * 2 + [(8, 0, 2, 64)] * 2
+    for major, expected in ((8, ordinary), (9, large), (12, small)):
+        assert [layout(count, TARGETS[major], 132) for count in rows] == [Layout(*cut) for cut in expected]
+
+
+def test_flow_layouts_scale_with_the_number_of_processors() -> None:
+    cuts = ((11, "one"), (sampler.ANY, "two"))
+    assert [sampler.pick(cuts, tiles, 132) for tiles in (1, 11, 12, 176)] == ["one", "one", "two", "two"]
+    assert [sampler.pick(cuts, tiles, 24) for tiles in (1, 2, 3)] == ["one", "one", "two"]
 
 
 @pytest.mark.parametrize("initial", [512, 768])

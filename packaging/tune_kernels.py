@@ -246,10 +246,9 @@ def layouts(rows: int, target: cuda_kernels.Target) -> Iterator[decode_layers.La
     for head_rows, groups, units in product((1, 2, 4, 8), (1, 2), (32, 64)):
         if head_rows > max(rows, 1) or 8 * groups > max(rows, 8):
             pass
-        elif not target.dependent:
-            yield decode_layers.Layout(head_rows, 0, groups, units)
-        elif head_rows <= 4:
-            yield decode_layers.Layout(head_rows, 512 // head_rows, groups, units)
+        elif not target.dependent or head_rows <= 4:
+            window = decode_layers.attention_window(head_rows, target)
+            yield decode_layers.Layout(head_rows, window, groups, units)
         else:
             pass
 
@@ -259,7 +258,7 @@ def sweep_layouts(checkpoint: Path, stream: torch.cuda.Stream, builder: Builder)
     layers = decoder.runner.decode_layers
     assert layers is not None
     limit, results = layers.prefetch_limit, []
-    cases = [(rows, cut) for rows in (1, 8, 16, 32, 64) for cut in layouts(rows, layers.target)]
+    cases = [(rows, cut) for rows in (1, 4, 8, 16, 32, 64) for cut in layouts(rows, layers.target)]
 
     def use(rows: int, cut: decode_layers.Layout) -> None:
         decode_layers.layout = lambda *_: cut
@@ -269,7 +268,7 @@ def sweep_layouts(checkpoint: Path, stream: torch.cuda.Stream, builder: Builder)
     for rows, cut in cases:
         decode_layers.layout = lambda *_, cut=cut: cut
         best = microseconds(stream, decoder.graph(rows).replay, 100)
-        mark = "  <- chosen" if cut == chosen(rows, layers.target) else ""
+        mark = "  <- chosen" if cut == chosen(rows, layers.target, layers.processors) else ""
         print(f"  {rows:3d} rows {cut}: {best} us{mark}", flush=True)
         results.append({"rows": rows, "layout": [cut.head_rows, cut.window, cut.groups, cut.units], "us": best})
     decode_layers.layout = chosen
@@ -389,7 +388,7 @@ def main() -> None:
     report: dict[str, Any] = {
         "gpu": properties.name,
         "capability": list(torch.cuda.get_device_capability(device)),
-        "processors": properties.multi_processor_count,
+        "processors": cuda_kernels.processor_count(device),
         "memory_gib": round(properties.total_memory / (1 << 30), 1),
         "target": target.architecture,
         "torch": torch.__version__,
