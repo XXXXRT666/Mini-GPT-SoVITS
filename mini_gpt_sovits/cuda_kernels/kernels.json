@@ -73,6 +73,8 @@
   {"target": "sm_120", "file": "decode.cu", "wgmma": 0, "defines": ["RA=4", "PA=128", "NT=1", "NR=4", "UT=64", "HB=1"]},
   {"target": "sm_120", "file": "decode.cu", "wgmma": 0, "defines": ["RA=4", "PA=128", "NT=1", "NR=8", "UT=64", "HB=1"]},
   {"target": "sm_120", "file": "decode.cu", "wgmma": 0, "defines": ["RA=4", "PA=128", "NT=2", "NR=8", "UT=64", "HB=1"]},
+  {"target": "sm_120", "file": "decode.cu", "wgmma": 0, "defines": ["RA=8", "PA=0", "NT=1", "NR=8", "UT=64", "HB=2"]},
+  {"target": "sm_120", "file": "decode.cu", "wgmma": 0, "defines": ["RA=8", "PA=0", "NT=2", "NR=8", "UT=64", "HB=2"]},
   {"target": "sm_120", "file": "dit.cu", "wgmma": 0, "defines": ["CACHE=1"]},
   {"target": "sm_120", "file": "dit.cu", "wgmma": 0, "defines": ["INPUTS=1024", "OUTPUTS=1024", "OUT=128", "NORM=0", "FINISH=2", "FP8=0", "WG=1", "RING=2", "WO=4", "MA=4", "UN=4"]},
   {"target": "sm_120", "file": "dit.cu", "wgmma": 0, "defines": ["INPUTS=1024", "OUTPUTS=128", "OUT=128", "NORM=1", "FINISH=0", "FP8=0", "WG=1", "RING=2", "WO=4", "MA=4", "UN=4"]},

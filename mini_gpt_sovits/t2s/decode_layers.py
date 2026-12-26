@@ -52,7 +52,7 @@ def attention_window(head_rows: int, target: Target) -> int:
 
 
 def layout(rows: int, target: Target, processors: int) -> Layout:
-    """Cut a batch into about as many blocks as there are SMs, or fewer where blocks that share more of their reads were faster. Measured at about 300 cached tokens a row on an H200, a 4090 and a 5090. Other GPUs follow the same rules."""
+    """Cut a batch into about as many blocks as there are SMs, or fewer where blocks that share more of their reads were faster. Measured at about 300 cached tokens a row on an H200, a 4090, a 4060 Ti, a 5090 and a 5060 Ti. Other GPUs follow the same rules."""
     row_groups = -(-rows // GROUP_ROWS)
     is_geforce_50 = target.dependent and not target.large_shared
     # note (XXXXRT666): on a 5090 larger blocks are up to 6% faster as soon as small ones keep about two thirds of the SMs busy (8 and 32 rows).
@@ -62,8 +62,8 @@ def layout(rows: int, target: Target, processors: int) -> Layout:
     # note (XXXXRT666): on a 4090 a block for every other SM was the fastest up to 32 rows.
     most_blocks = processors if target.dependent else processors // 2
     if rows > 4 and HEADS * -(-rows // 4) > most_blocks:
-        # note (XXXXRT666): reading the KV cache is most of a step now. Straight to registers it is faster than through windows, and with two heads a block it takes 9% less time on an H200 and 17% less on a 4090, but 2% to 7% more on a 5090.
-        heads = 1 if is_geforce_50 else 2
+        # note (XXXXRT666): reading the KV cache is most of a step now. Straight to registers it is faster than through windows, and with two heads a block it takes 9% less time on an H200 and 17% less on a 4090, but 2% to 7% more on a 5090. A 5060 Ti, whose 36 SMs have more than three such blocks each from 32 rows on, takes 4% to 6% less with two.
+        heads = 1 if is_geforce_50 and 2 * HEADS * -(-rows // 4) <= 7 * processors else 2
         head_rows = 8 if heads == 2 and HEADS // 2 * -(-rows // 4) >= processors else 4
         return Layout(head_rows, 0, groups, 64, heads)
     elif not target.dependent:
@@ -74,7 +74,8 @@ def layout(rows: int, target: Target, processors: int) -> Layout:
         # note (XXXXRT666): two rows with whole windows a block beat one row on the H200 as soon as one row a block keeps more than half of the SMs busy.
         head_rows, units = 2 if rows > 1 and HEADS * rows > processors // 2 else 1, 64
     else:
-        head_rows, units = 2 if 1 < rows <= GROUP_ROWS and HEADS * rows > crowd else 1, 64
+        # note (XXXXRT666): sharing a block costs two rows 10% on a 5060 Ti, which has an SM for each head of both.
+        head_rows, units = 2 if 2 < rows <= GROUP_ROWS and HEADS * rows > crowd else 1, 64
     while head_rows < rows and HEADS * -(-rows // head_rows) > most_blocks:
         head_rows *= 2
     return Layout(head_rows, attention_window(head_rows, target), groups, units)
