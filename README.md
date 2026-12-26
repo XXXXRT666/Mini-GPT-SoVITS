@@ -37,6 +37,8 @@ uv installs the CUDA 13.2 build of PyTorch, which requires an NVIDIA driver that
 pip install -e . --extra-index-url https://download.pytorch.org/whl/cu132
 ```
 
+The installation also downloads the compiled CUDA kernels (1.3 MB) from this repository's releases.
+
 `jieba_fast` and `opencc` are compiled from source, so Windows requires the Microsoft C++ Build Tools and CMake.
 
 On Linux with an SM80 or SM90 GPU, the `fa3` extra enables FlashAttention-3 for BERT and the V5 flow model. It installs the flash-attn-3 wheel published by PyTorch from the same index:
@@ -154,4 +156,5 @@ End to end:
 - `--torch-compile` compiles the decoder's final LayerNorm and the top-p sampler with torch.compile. On an H100 it speeds up top-p requests by 2–9% and default sampling by less than 3%, but adds 4–6 s to startup, so it is disabled by default.
 - `--max-rows` sets how many sentences decode at once, 32 by default. They share one KV cache, and sentences that do not fit wait. A token takes 48 KB: the cache is 2.3 GiB for 32 rows and at most 6 GiB for more, less when the GPU is short of memory. `--kv-cache-tokens` sets its size directly.
 - If Triton fails to compile, set `MINI_GPT_SOVITS_DISABLE_TRITON=1` to use the pure PyTorch implementation, which is several times slower.
+- On GeForce RTX 30, 40 and 50 series, A100, H100 and H200 GPUs, most of the text-to-semantic model and all SoVITS models run on the CUDA kernels in `mini_gpt_sovits/cuda_kernels`. They are written with [CUTLASS](https://github.com/NVIDIA/cutlass). The installation downloads them compiled. If that fails, or if you change a `.cu` file, the server compiles the missing kernels when it needs them, with the compiler that comes with PyTorch; this takes 10–20 s on 8 CPU cores after a 44 MB download. To compile them during the installation instead, install PyTorch and setuptools first and add `--no-build-isolation`. If they fail to compile or load, set `MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS=1` to use the Triton path, as every other GPU does. `python packaging/compile_kernels.py` compiles them for every GPU ahead of time. `python packaging/tune_kernels.py` times both paths on your GPU.
 - After `pip install -e .[test]`, `pytest` runs the CPU unit tests; on macOS it runs only the launcher tests.

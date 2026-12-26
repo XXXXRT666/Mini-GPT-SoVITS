@@ -7,6 +7,7 @@ collect_ignore = (
     []
     if importlib.util.find_spec("torch")
     else [
+        "test_dependent_kernels.py",
         "test_kv_pool.py",
         "test_lru_cache.py",
         "test_request.py",
