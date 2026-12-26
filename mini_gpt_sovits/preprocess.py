@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 
 import torch
 
+from mini_gpt_sovits.config import DEFAULT_GUIDANCE_RATES
 from mini_gpt_sovits.encoders.bert import ChineseBertEncoder
 from mini_gpt_sovits.encoders.bert_graph import host_int64_tensor
 from mini_gpt_sovits.encoders.reference import (
@@ -62,7 +63,6 @@ DEFAULT_SPEED = 1.0
 DEFAULT_NOISE_SCALE = 0.5
 # note (XXXXRT666): three hours at 25 semantic tokens per second across all sentences.
 MAX_REQUEST_SEMANTIC_TOKENS = 270_000
-DEFAULT_GUIDANCE_RATES: dict[SoVITSVersion, float] = {"v5dev": 1.3, "v5turbo": 0.0}
 # note (XXXXRT666): decode time grows linearly with the flow model's Euler steps
 MAX_FLOW_STEPS = 128
 FLOW_MATCHING_PARAMETERS = ("sample_steps", "cfg_rate")
