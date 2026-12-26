@@ -141,16 +141,19 @@ def write_tone(path: Path, rate: int = 16000) -> None:
 
 
 def check(root: Path, python: Path) -> None:
-    """The CUDA build of PyTorch, an audio file decoded through the bundled FFmpeg, and run.bat reaching the server's options."""
+    """The CUDA build of PyTorch, the compiled kernels, an audio file decoded through the bundled FFmpeg, and run.bat reaching the server's options."""
     with tempfile.TemporaryDirectory() as scratch:
         tone = Path(scratch) / "tone.wav"
         write_tone(tone)
         code = (
             "import sys, torch\n"
+            "from mini_gpt_sovits.cuda_kernels.compiler import listed_variants\n"
             "from mini_gpt_sovits.utils.audio import load_audio\n"
             "audio, rate = load_audio(sys.argv[1])\n"
             "assert (rate, audio.shape[-1]) == (16000, 16000), (rate, audio.shape)\n"
             "assert (torch.version.cuda or '').startswith('13'), torch.version.cuda\n"
+            "missing = [variant for variant in listed_variants() if not variant.path.exists()]\n"
+            "assert not missing, f'{len(missing)} CUDA kernels are not compiled'\n"
             "print('torch', torch.__version__, 'decoded', tuple(audio.shape), rate)\n"
         )
         run([python, "-I", "-c", code, tone], env=launcher_environment(root))
@@ -200,14 +203,16 @@ def main() -> None:
         install_ffmpeg(root, Path(work))
     # note (XXXXRT666): uv takes PyTorch's CUDA 13.2 build from the index pyproject.toml names; check() makes sure of it.
     run(["uv", "pip", "install", "--python", python, "--compile-bytecode", REPOSITORY])
+    # note (XXXXRT666): the installation downloads the compiled CUDA kernels; this compiles what their release lacks.
+    run([python, "-I", REPOSITORY / "packaging" / "compile_kernels.py"])
     run(
         [python, "-I", REPOSITORY / "packaging" / "fetch_models.py"],
         env=os.environ | {"MODELSCOPE_CACHE": str(root / "cache" / "modelscope")},
     )
     shutil.rmtree(root / "cache" / "modelscope" / ".lock", ignore_errors=True)
     shutil.copy2(REPOSITORY / "packaging" / "run.bat", root / "run.bat")
-    for notice in ("LICENSE", "NOTICE"):
-        shutil.copy2(REPOSITORY / notice, root / notice)
+    for notice in ("LICENSE", "NOTICE", "packaging/LICENSE.CUTLASS"):
+        shutil.copy2(REPOSITORY / notice, root)
     check(root, python)
     archive = root.with_suffix(".zip")
     print(f"Zipping {root} ({size(root)})", flush=True)
