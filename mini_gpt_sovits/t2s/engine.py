@@ -19,7 +19,7 @@ import torch
 from mini_gpt_sovits.hf_config import GPTSoVITSConfig
 from mini_gpt_sovits.platform import current_platform
 from mini_gpt_sovits.t2s.decode_kernels import DECODE_BURST_STEPS
-from mini_gpt_sovits.t2s.kv_pool import KVPool
+from mini_gpt_sovits.t2s.kv_pool import KVPool, kv_memory_budget, pool_slot_count
 from mini_gpt_sovits.t2s.model import GPTSoVITSTextToSemanticModel
 from mini_gpt_sovits.t2s.row_graphs import BURST_STEPS, HostRound, RowGraphs
 from mini_gpt_sovits.t2s.runner import (
@@ -86,6 +86,7 @@ class TextToSemanticEngine:
         max_rows: int,
         context_length: int,
         unsplit_context_length: int,
+        kv_cache_tokens: int | None,
         cuda_graphs: bool,
         torch_compile: bool,
     ) -> None:
@@ -95,11 +96,20 @@ class TextToSemanticEngine:
         self.max_rows = max_rows
         self.eos_token_id = config.eos_token_id
         self.row_context = max(context_length, unsplit_context_length) + KV_MARGIN
-        slots = max(
-            max_rows * (context_length + KV_MARGIN),
-            unsplit_context_length + KV_MARGIN,
-        )
         self.is_cuda = device.type == "cuda" and current_platform.is_cuda()
+        dtype = model.position_table.dtype
+        slot_bytes = (
+            2 * config.num_hidden_layers * config.num_attention_heads * config.head_dim * torch.finfo(dtype).bits // 8
+        )
+        slots = pool_slot_count(
+            kv_cache_tokens,
+            rows=max_rows,
+            context_length=context_length + KV_MARGIN,
+            longest_context=self.row_context,
+            slot_bytes=slot_bytes,
+            memory_budget=kv_memory_budget(device) if self.is_cuda else None,
+        )
+        logger.info("KV cache: %d tokens, %.2f GiB", slots, slots * slot_bytes / (1 << 30))
         self.stream = torch.cuda.Stream(device=device, priority=-1) if self.is_cuda else None
         with self.stream_context():
             self.kv_pool = KVPool(
@@ -109,7 +119,7 @@ class TextToSemanticEngine:
                 slots=slots,
                 rows=max_rows,
                 context_length=self.row_context,
-                dtype=model.position_table.dtype,
+                dtype=dtype,
                 device=device,
             )
             self.runner = TextToSemanticRunner(

@@ -152,5 +152,6 @@ mini-gpt-sovits --model my-voice
 ## 其他说明
 
 - `--torch-compile` 使用 torch.compile 编译解码器末尾的 LayerNorm 和 top-p 采样器。在 H100 上，该选项使 top-p 请求提速 2–9%，默认采样提速不足 3%，但会使启动时间增加 4–6 秒，因此默认关闭。
+- `--max-rows` 设置同时解码的句子数，默认 32。这些句子共用一块 KV 缓存，放不下的句子会排队。每个 token 占 48 KB，32 行共 2.3 GiB，行数更多时最多 6 GiB，显存不足时会自动减小。也可以用 `--kv-cache-tokens` 直接指定缓存能放多少个 token。
 - 若 Triton 编译失败，可设置 `MINI_GPT_SOVITS_DISABLE_TRITON=1` 改用纯 PyTorch 实现，但速度会下降数倍。
 - 通过 `pip install -e .[test]` 安装测试依赖后运行 `pytest`，即可执行 CPU 单元测试；在 macOS 上仅执行启动器相关测试。

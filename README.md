@@ -152,5 +152,6 @@ End to end:
 ## Notes
 
 - `--torch-compile` compiles the decoder's final LayerNorm and the top-p sampler with torch.compile. On an H100 it speeds up top-p requests by 2–9% and default sampling by less than 3%, but adds 4–6 s to startup, so it is disabled by default.
+- `--max-rows` sets how many sentences decode at once, 32 by default. They share one KV cache, and sentences that do not fit wait. A token takes 48 KB: the cache is 2.3 GiB for 32 rows and at most 6 GiB for more, less when the GPU is short of memory. `--kv-cache-tokens` sets its size directly.
 - If Triton fails to compile, set `MINI_GPT_SOVITS_DISABLE_TRITON=1` to use the pure PyTorch implementation, which is several times slower.
 - After `pip install -e .[test]`, `pytest` runs the CPU unit tests; on macOS it runs only the launcher tests.
