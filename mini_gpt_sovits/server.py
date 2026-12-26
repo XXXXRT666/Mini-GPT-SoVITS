@@ -319,7 +319,7 @@ def main(argv: list[str] | None = None) -> None:
         flag = "--" + field.name.replace("_", "-")
         if isinstance(default, bool):
             parser.add_argument(flag, action=argparse.BooleanOptionalAction, default=default)
-        elif field.name in ("vocoder_batch_size", "block_cache_warmup_steps"):
+        elif field.name in ("kv_cache_tokens", "vocoder_batch_size", "block_cache_warmup_steps"):
             parser.add_argument(flag, type=int, default=default)
         elif field.name == "block_cache_threshold":
             parser.add_argument(flag, type=float, default=default)

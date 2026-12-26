@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
+import pytest
 import torch
 
-from mini_gpt_sovits.t2s.kv_pool import PADDING_SLOT, KVPool
+from mini_gpt_sovits.t2s.kv_pool import MAX_SLOTS, PADDING_SLOT, KVPool, pool_slot_count
 
 
 def make_pool() -> KVPool:
@@ -40,3 +41,19 @@ def test_write_stores_in_the_pool_dtype() -> None:
     torch.testing.assert_close(pool.get_key_buffer(1)[slots].float(), key, atol=1e-2, rtol=1e-2)
     torch.testing.assert_close(pool.get_value_buffer(1)[slots].float(), key * 2, atol=1e-2, rtol=1e-2)
     assert not pool.get_key_buffer(0).any()
+
+
+def test_pool_size_stops_at_the_cap_and_the_memory_budget() -> None:
+    def slots(rows: int, budget_gib: float | None = None, requested: int | None = None) -> int:
+        budget = None if budget_gib is None else int(budget_gib * (1 << 30))
+        return pool_slot_count(
+            requested, rows=rows, context_length=1548, longest_context=3084, slot_bytes=48 << 10, memory_budget=budget
+        )
+
+    assert slots(32) == slots(32, 6.8) == 32 * 1548
+    assert slots(128) == slots(128, 6.8) == MAX_SLOTS
+    assert slots(128, 3) == 65_536
+    assert slots(1) == slots(128, 0.1) == slots(128, -1) == 3084
+    assert slots(128, 6.8, requested=200_000) == 200_000
+    with pytest.raises(ValueError, match="cannot hold the longest request"):
+        slots(32, requested=3083)

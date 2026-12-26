@@ -51,6 +51,8 @@ class PipelineOptions:
     max_rows: int = 32
     context_length: int = 1536
     unsplit_context_length: int = 3072
+    # note (XXXXRT666): None sizes the KV cache from max_rows and the free GPU memory.
+    kv_cache_tokens: int | None = None
     max_sentence_tokens: int = 768
     cuda_graphs: bool = True
     # note (XXXXRT666): off by default: on H100, torch.compile sped up top-p requests by 2-9% and default sampling by under 3%, for 4-6 s more startup.
@@ -152,6 +154,7 @@ class Pipeline:
             max_rows=options.max_rows,
             context_length=options.context_length,
             unsplit_context_length=options.unsplit_context_length,
+            kv_cache_tokens=options.kv_cache_tokens,
             cuda_graphs=options.cuda_graphs,
             torch_compile=options.torch_compile,
         )
