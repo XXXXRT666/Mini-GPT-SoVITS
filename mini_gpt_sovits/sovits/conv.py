@@ -12,7 +12,7 @@ import torch
 import torch.nn.functional as F
 
 from mini_gpt_sovits import nn
-from mini_gpt_sovits.cuda_kernels.launcher import NULL, Kernel, kernel_target, pack_fragments
+from mini_gpt_sovits.cuda_kernels.launcher import NULL, Kernel, Target, kernel_target, pack_fragments
 
 
 if TYPE_CHECKING:
@@ -86,10 +86,15 @@ class WarpTile:
         return self.frame_warps * self.output_warps * 32
 
     @classmethod
-    def for_shape(cls, outputs: int, inputs: int) -> WarpTile:
+    def for_shape(cls, outputs: int, inputs: int, target: Target) -> WarpTile:
         """64 frames by up to 192 channels, in less than 100 KB with the widest halo of the generators. Narrower windows are faster on an H200, but read the weights more often than the L2 cache of a GeForce GPU can serve."""
         tiles = -(-outputs // 16)
-        if tiles <= 3:
+        # note (XXXXRT666): the first two are for residual blocks, on a 4090 and a 5090.
+        if outputs == inputs and tiles == 24:
+            return cls(frame_warps=2, output_warps=4, frame_tiles=4, output_tiles=3, ahead=3)
+        elif outputs == inputs and tiles == 16 and target.dependent:
+            return cls(frame_warps=4, output_warps=2, frame_tiles=4, output_tiles=2, ahead=4)
+        elif tiles <= 3:
             return cls(frame_warps=2, output_warps=tiles, frame_tiles=8, output_tiles=1, ahead=4)
         else:
             output_warps = next(warps for warps in (6, 4, 3, 2) if tiles % (2 * warps) == 0)
@@ -184,7 +189,7 @@ class Convolution:
         """weight is [out, in, taps]; tile is how GPUs with wgmma cut it; left is the number of frames it reads before the current one. leaky and activate apply a leaky ReLU to the input and the output, residual adds a tensor to the output, and norm (gain, shift) first takes the layer norm of the sum of two inputs."""
         self.outputs, self.inputs, taps = weight.shape
         if isinstance(tile, Tile) and not kernel_target().wgmma:
-            tile = WarpTile.for_shape(self.outputs, self.inputs)
+            tile = WarpTile.for_shape(self.outputs, self.inputs, kernel_target())
         else:
             pass
         self.tile = tile
@@ -325,20 +330,20 @@ def convolution_tile(outputs: int, inputs: int) -> Tile:
         return Tile(groups=2, frame_tiles=2, channel_tiles=outputs // STRIP_CHANNELS, ahead=4, ring=3)
 
 
-def warp_window(channels: int) -> tuple[WarpWindow, int]:
-    """As residual_window, for GPUs without wgmma."""
+def warp_window(channels: int, target: Target) -> tuple[WarpWindow, int]:
+    """As residual_window, for GPUs without wgmma: the fastest on a 5090, or on a 4090 without dependent launch."""
     if channels >= 192:
         tile = 2, 6, 8, 2, 3
     elif channels >= 128:
         tile = 4, 4, 4, 2, 4
     elif channels >= 96:
-        tile = 2, 3, 8, 2, 3
+        tile = 4, 3, 8, 2, 3
     elif channels >= 64:
-        tile = 4, 2, 4, 2, 4
+        tile = (4, 2, 4, 2, 4) if target.dependent else (2, 2, 8, 2, 3)
     elif channels >= 48:
         tile = 4, 1, 4, 3, 3
     elif channels > 16:
-        tile = 2, 2, 8, 1, 4
+        tile = 4, 1, 8, 2, 3
     else:
         tile = 4, 1, 8, 1, 4
     return WarpWindow(*tile, keep=False), 1
@@ -349,7 +354,7 @@ def residual_window(channels: int, taps: int) -> tuple[Window | WarpWindow, int]
     if channels >= 256:
         return None
     elif not kernel_target().wgmma:
-        return warp_window(channels)
+        return warp_window(channels, kernel_target())
     elif channels >= 128:
         return Window(groups=2, frame_tiles=1, ahead=4, ring=3, keep=False), 1
     elif channels >= 64:

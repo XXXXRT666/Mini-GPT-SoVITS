@@ -50,19 +50,26 @@ def attention_window(head_rows: int, target: Target) -> int:
 
 
 def layout(rows: int, target: Target, processors: int) -> Layout:
-    """Cut a batch so that every SM has a block, and give a block more rows only when there are more blocks than SMs. With 132 SMs these are the fastest cuts at about 300 cached tokens a row (H200, with the features of each target). Other numbers of SMs have not been measured."""
+    """Cut a batch into about as many blocks as there are SMs, or fewer where blocks that share more of their reads were faster. Measured at about 300 cached tokens a row on an H200, a 4090 and a 5090. Other GPUs follow the same rules."""
     row_groups = -(-rows // GROUP_ROWS)
+    # note (XXXXRT666): on a 5090 larger blocks are up to 6% faster as soon as small ones keep about two thirds of the SMs busy (8 and 32 rows).
+    crowd = processors * 2 // 3 if target.dependent and not target.large_shared else processors
     # note (XXXXRT666): the logits of four groups would take more than the 99 KB of shared memory that a GeForce GPU has for a block.
-    groups = 2 if row_groups > 1 and row_groups * HIDDEN_UNITS // 64 > processors else 1
+    groups = 2 if row_groups > 1 and row_groups * HIDDEN_UNITS // 64 > crowd else 1
     if target.dependent:
-        # note (XXXXRT666): two rows with whole windows a block beat one row on the H200 as soon as one row a block keeps more than half of the SMs busy.
-        shares_head = target.large_shared and rows > 1 and HEADS * rows > processors // 2
+        if target.large_shared:
+            # note (XXXXRT666): two rows with whole windows a block beat one row on the H200 as soon as one row a block keeps more than half of the SMs busy.
+            shares_head = rows > 1 and HEADS * rows > processors // 2
+        else:
+            shares_head = 1 < rows <= GROUP_ROWS and HEADS * rows > crowd
         head_rows, most_head_rows, units = 2 if shares_head else 1, 4, 64
     else:
         # note (XXXXRT666): blocks of half the hidden units were faster for one group of rows.
         spreads = row_groups == 1 and HIDDEN_UNITS // 32 <= processors
         head_rows, most_head_rows, units = 1, 8, 32 if spreads else 64
-    while head_rows < min(rows, most_head_rows) and HEADS * -(-rows // head_rows) > processors:
+    # note (XXXXRT666): on a 4090 a block for every other SM was the fastest at every batch size.
+    most_blocks = processors if target.dependent else processors // 2
+    while head_rows < min(rows, most_head_rows) and HEADS * -(-rows // head_rows) > most_blocks:
         head_rows *= 2
     return Layout(head_rows, attention_window(head_rows, target), groups, units)
 

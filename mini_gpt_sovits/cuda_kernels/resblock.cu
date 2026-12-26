@@ -241,9 +241,18 @@ D void pairs(Sums &acc, S &s, const Place &p, int first, int valid, float slope,
     pairs<I + 2>(acc, s, p, first + A + B, valid, slope, weight, w);
   }
 }
-extern "C" __global__ void resblock(const u16 *x, u16 *out, const char *weight,
-                                    const u16 *bias, const int *lengths,
-                                    int rate, int frames, float slope) {
+// An SM has 64 K registers, and the compiler does not know how many threads a
+// block has. On Ada it gave these up to 196 registers each, too many for blocks
+// of more than 256 threads.
+#if !DEPENDENT && WF * WO > 8
+#define BOUNDS __launch_bounds__(THREADS)
+#else
+#define BOUNDS
+#endif
+extern "C" __global__ BOUNDS void resblock(const u16 *x, u16 *out,
+                                           const char *weight, const u16 *bias,
+                                           const int *lengths, int rate,
+                                           int frames, float slope) {
   extern __shared__ __align__(16) char raw[];
   S &s = *(S *)raw;
   const int row = blockIdx.y, f0 = blockIdx.x * MB;

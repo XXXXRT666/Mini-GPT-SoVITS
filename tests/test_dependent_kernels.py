@@ -84,13 +84,13 @@ def test_decode_layouts_follow_the_number_of_processors(target: Target) -> None:
         assert kernel_defines(rows, cut) in listed
 
 
-def test_decode_layouts_of_an_h200_are_the_measured_ones() -> None:
-    rows = (1, 4, 5, 8, 9, 16, 17, 32, 33, 64)
-    small = [(1, 512, 1, 64)] * 4 + [(2, 256, 1, 64)] * 2 + [(4, 128, 1, 64)] * 2 + [(4, 128, 2, 64)] * 2
-    large = [(1, 512, 1, 64)] * 2 + [(2, 512, 1, 64)] * 4 + [(4, 320, 1, 64)] * 2 + [(4, 320, 2, 64)] * 2
-    ordinary = [(1, 0, 1, 32)] * 4 + [(2, 0, 1, 64)] * 2 + [(4, 0, 1, 64)] * 2 + [(8, 0, 2, 64)] * 2
-    for major, expected in ((8, ordinary), (9, large), (12, small)):
-        assert [layout(count, TARGETS[major], 132) for count in rows] == [Layout(*cut) for cut in expected]
+def test_decode_layouts_are_the_measured_ones() -> None:
+    rows = (1, 2, 4, 5, 8, 16, 32, 64)
+    h200 = [(1, 512, 1, 64)] * 3 + [(2, 512, 1, 64)] * 3 + [(4, 320, 1, 64), (4, 320, 2, 64)]
+    rtx_4090 = [(1, 0, 1, 32)] * 3 + [(2, 0, 1, 32)] * 2 + [(4, 0, 1, 64), (8, 0, 1, 64), (8, 0, 2, 64)]
+    rtx_5090 = [(1, 512, 1, 64)] * 4 + [(2, 256, 1, 64)] * 2 + [(4, 128, 2, 64)] * 2
+    for major, processors, expected in ((9, 132, h200), (8, 128, rtx_4090), (12, 170, rtx_5090)):
+        assert [layout(count, TARGETS[major], processors) for count in rows] == [Layout(*cut) for cut in expected]
 
 
 def test_flow_layouts_scale_with_the_number_of_processors() -> None:
@@ -100,11 +100,12 @@ def test_flow_layouts_scale_with_the_number_of_processors() -> None:
 
 
 @pytest.mark.parametrize("initial", [512, 768])
-def test_tiles_without_wgmma_cover_the_generator(initial: int) -> None:
+@pytest.mark.parametrize("target", [TARGETS[8], TARGETS[12]], ids=lambda target: target.architecture)
+def test_tiles_without_wgmma_cover_the_generator(initial: int, target: Target) -> None:
     """All channels of a residual block, whole numbers of output tiles, and less than 100 KB for the input."""
     widest_halo = (11 - 1) * 5
     for channels in (initial >> step for step in range(1, 6)):
-        tile = WarpTile.for_shape(channels, channels) if channels >= 256 else warp_window(channels)[0]
+        tile = WarpTile.for_shape(channels, channels, target) if channels >= 256 else warp_window(channels, target)[0]
         assert channels >= 256 or 0 <= tile.channels - channels < 16
         assert -(-channels // 16) * 16 % tile.channels == 0
         assert (tile.frames + widest_halo) * channels * 2 < 99 * 1024

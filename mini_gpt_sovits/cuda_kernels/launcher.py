@@ -17,6 +17,7 @@ lazy from mini_gpt_sovits.cuda_kernels import compiler
 lazy from mini_gpt_sovits.platform import current_platform
 
 
+MAX_THREADS_PER_BLOCK = 0  # CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK
 MAX_DYNAMIC_SHARED_BYTES = 8  # CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES
 PROGRAMMATIC_STREAM_SERIALIZATION = 6  # CU_LAUNCH_ATTRIBUTE_PROGRAMMATIC_STREAM_SERIALIZATION
 DRIVER = "nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1"
@@ -161,6 +162,12 @@ class Kernel:
         self.module, self.cubin = load_module(target, file, wgmma, defines)
         self.function = ctypes.c_void_p()
         check(driver.cuModuleGetFunction(ctypes.byref(self.function), self.module, name.encode()), name)
+        most = ctypes.c_int()
+        check(driver.cuFuncGetAttribute(ctypes.byref(most), MAX_THREADS_PER_BLOCK, self.function), name)
+        if threads > most.value:
+            raise RuntimeError(f"{name} has registers for blocks of {most.value} threads, not {threads}: {defines}")
+        else:
+            pass
         address, size, shared = ctypes.c_uint64(), ctypes.c_size_t(), ctypes.c_int()
         symbol = f"{name}_shared".encode()
         check(driver.cuModuleGetGlobal_v2(ctypes.byref(address), ctypes.byref(size), self.module, symbol), name)
