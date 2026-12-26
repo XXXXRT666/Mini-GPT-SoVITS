@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Put the compiled kernels into cubin/: from the release on GitHub, which release.json names, or else compiled here with the NVRTC that comes with PyTorch and the headers of CUTLASS. setup.py does so when the package is installed, and the server for the kernels it still misses."""
+"""Put the compiled kernels into cubin/: from the release on GitHub that .github/workflows/kernels.yml makes of these sources, or else compiled here with the NVRTC that comes with PyTorch and the headers of CUTLASS. setup.py does so when the package is installed, and the server for the kernels it still misses."""
 
 from __future__ import annotations
 
@@ -27,7 +27,6 @@ from mini_gpt_sovits.cuda_kernels.launcher import CUBINS, KERNELS, TARGETS, Targ
 
 
 VARIANTS = KERNELS / "kernels.json"
-RELEASE = KERNELS / "release.json"
 RELEASES = "https://github.com/XXXXRT666/Mini-GPT-SoVITS/releases/download"
 # note (XXXXRT666): CUTLASS has functions without __device__, which NVRTC takes only with -default-device.
 OPTIONS = ("-std=c++17", "--use_fast_math", "-default-device", "-diag-suppress=177,20283")
@@ -69,13 +68,13 @@ def list_variants(variants: list[Variant]) -> None:
     VARIANTS.write_text(f"[\n{lines}\n]\n", encoding="utf-8")
 
 
-def fetch(url: str, sha256: str) -> bytes:
+def fetch(url: str, sha256: str | None = None) -> bytes:
     try:
         with urllib.request.urlopen(url, timeout=60) as response:
             content = response.read()
     except http.client.HTTPException as error:
         raise OSError(f"{url}: {error!r}") from error
-    if hashlib.sha256(content).hexdigest() != sha256:
+    if sha256 is not None and hashlib.sha256(content).hexdigest() != sha256:
         raise OSError(f"{url} does not have the expected SHA-256")
     else:
         return content
@@ -90,9 +89,9 @@ def release_tag() -> str:
 @functools.cache
 def fetch_release() -> bytes:
     """The archive of compiled kernels, or nothing if it cannot be downloaded."""
-    release = json.loads(RELEASE.read_text(encoding="utf-8"))
+    tag = release_tag()
     try:
-        return fetch(f"{RELEASES}/{release['tag']}/{release['tag']}.tar.xz", release["sha256"])
+        return fetch(f"{RELEASES}/{tag}/{tag}.tar.xz")
     except OSError as error:
         logger.info("The compiled CUDA kernels cannot be downloaded: %s", error)
         return b""

@@ -3,7 +3,6 @@
 
 import io
 import itertools
-import json
 import struct
 import tarfile
 from pathlib import Path
@@ -139,11 +138,6 @@ def test_kernels_are_provided_for_the_gpus_of_the_machine(
     monkeypatch.setattr(compiler, "provide", compiled.extend)
     compiler.provide_for_machine()
     assert {variant.target for variant in compiled} == expected
-
-
-def test_the_release_has_the_kernels_of_these_sources() -> None:
-    """After a change to a kernel, packaging/compile_kernels.py --archive makes the next release."""
-    assert json.loads(compiler.RELEASE.read_text("utf-8"))["tag"] == compiler.release_tag()
 
 
 def test_downloading_leaves_what_the_release_lacks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

@@ -1,0 +1,66 @@
+name: CUDA kernels
+
+# Publish the compiled kernels of mini_gpt_sovits/cuda_kernels, which the installation downloads. The tag follows from their sources.
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - mini_gpt_sovits/cuda_kernels/**
+      - packaging/compile_kernels.py
+      - .github/workflows/kernels.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# The same commit pushed to two branches is released once.
+concurrency:
+  group: cuda-kernels-${{ github.sha }}
+
+jobs:
+  release:
+    if: github.repository == 'XXXXRT666/Mini-GPT-SoVITS'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false
+      - name: Look for the release
+        id: release
+        run: |
+          tag=$(uv run --no-project --python 3.15 python -c "from mini_gpt_sovits.cuda_kernels.compiler import release_tag; print(release_tag())")
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" > /dev/null; then
+            echo "missing=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "missing=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install
+        if: steps.release.outputs.missing == 'true'
+        env:
+          MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS: "1"
+        run: |
+          uv venv --python 3.15
+          uv pip install -e ".[test]"
+      - name: Compile
+        if: steps.release.outputs.missing == 'true'
+        run: .venv/bin/python packaging/compile_kernels.py --archive dist
+      - name: Test
+        if: steps.release.outputs.missing == 'true'
+        run: .venv/bin/python -m pytest tests/test_dependent_kernels.py
+      - name: Publish
+        if: steps.release.outputs.missing == 'true'
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          NOTES: |
+            The CUDA kernels in `mini_gpt_sovits/cuda_kernels`, compiled for GeForce RTX 30 and 40 series and A100 (`sm_80`), H100 and H200 (`sm_90a`), and GeForce RTX 50 series (`sm_120`).
+
+            You do not need to download this file yourself: installing Mini-GPT-SoVITS does it.
+
+            The kernels contain code from NVIDIA's CUTLASS and CCCL; their licences and notices are in the archive.
+        run: |
+          gh release create "$TAG" "dist/$TAG.tar.xz" --target "$GITHUB_SHA" --latest=false --title "Compiled CUDA kernels ${TAG#cuda-kernels-}" --notes "$NOTES"
