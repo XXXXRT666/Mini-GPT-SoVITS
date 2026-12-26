@@ -21,8 +21,8 @@ HEADS, HEAD_DIM, WIDTH, HIDDEN_UNITS = 16, 32, 512, 2048
 LOGIT_TILE = 128
 GROUP_ROWS = 8
 TABLE_HEAD = 8  # HEAD of decode.cu
-# note (XXXXRT666): past this many rows the Triton kernels are faster (H200: 1.19 against 1.40 ms a step at 128 rows).
-MAX_DECODE_LAYER_ROWS = 64
+# note (XXXXRT666): the layouts are measured up to this many rows, where a step takes 20% less than with the Triton kernels on an H200, 17% less on a 5090 and as much on a 4090.
+MAX_DECODE_LAYER_ROWS = 128
 
 
 @dataclass(frozen=True)
@@ -32,11 +32,13 @@ class Layout:
     head_rows: int
     """Rows sharing one attention block."""
     window: int
-    """Cached tokens a row holds in shared memory at a time, a multiple of 64, on targets with dependent launch."""
+    """Cached tokens a row holds in shared memory at a time, a multiple of 64, or none if they go straight to registers."""
     groups: int
     """Groups of 8 rows in an MLP or head block."""
     units: int
     """Units of the hidden layer in an MLP block."""
+    heads: int = 1
+    """Heads sharing one attention block, more than one only without a window."""
 
 
 def attention_window(head_rows: int, target: Target) -> int:
@@ -52,24 +54,28 @@ def attention_window(head_rows: int, target: Target) -> int:
 def layout(rows: int, target: Target, processors: int) -> Layout:
     """Cut a batch into about as many blocks as there are SMs, or fewer where blocks that share more of their reads were faster. Measured at about 300 cached tokens a row on an H200, a 4090 and a 5090. Other GPUs follow the same rules."""
     row_groups = -(-rows // GROUP_ROWS)
+    is_geforce_50 = target.dependent and not target.large_shared
     # note (XXXXRT666): on a 5090 larger blocks are up to 6% faster as soon as small ones keep about two thirds of the SMs busy (8 and 32 rows).
-    crowd = processors * 2 // 3 if target.dependent and not target.large_shared else processors
+    crowd = processors * 2 // 3 if is_geforce_50 else processors
     # note (XXXXRT666): the logits of four groups would take more than the 99 KB of shared memory that a GeForce GPU has for a block.
     groups = 2 if row_groups > 1 and row_groups * HIDDEN_UNITS // 64 > crowd else 1
-    if target.dependent:
-        if target.large_shared:
-            # note (XXXXRT666): two rows with whole windows a block beat one row on the H200 as soon as one row a block keeps more than half of the SMs busy.
-            shares_head = rows > 1 and HEADS * rows > processors // 2
-        else:
-            shares_head = 1 < rows <= GROUP_ROWS and HEADS * rows > crowd
-        head_rows, most_head_rows, units = 2 if shares_head else 1, 4, 64
-    else:
+    # note (XXXXRT666): on a 4090 a block for every other SM was the fastest up to 32 rows.
+    most_blocks = processors if target.dependent else processors // 2
+    if rows > 4 and HEADS * -(-rows // 4) > most_blocks:
+        # note (XXXXRT666): reading the KV cache is most of a step now. Straight to registers it is faster than through windows, and with two heads a block it takes 9% less time on an H200 and 17% less on a 4090, but 2% to 7% more on a 5090.
+        heads = 1 if is_geforce_50 else 2
+        head_rows = 8 if heads == 2 and HEADS // 2 * -(-rows // 4) >= processors else 4
+        return Layout(head_rows, 0, groups, 64, heads)
+    elif not target.dependent:
         # note (XXXXRT666): blocks of half the hidden units were faster for one group of rows.
         spreads = row_groups == 1 and HIDDEN_UNITS // 32 <= processors
-        head_rows, most_head_rows, units = 1, 8, 32 if spreads else 64
-    # note (XXXXRT666): on a 4090 a block for every other SM was the fastest at every batch size.
-    most_blocks = processors if target.dependent else processors // 2
-    while head_rows < min(rows, most_head_rows) and HEADS * -(-rows // head_rows) > most_blocks:
+        head_rows, units = 1, 32 if spreads else 64
+    elif target.large_shared:
+        # note (XXXXRT666): two rows with whole windows a block beat one row on the H200 as soon as one row a block keeps more than half of the SMs busy.
+        head_rows, units = 2 if rows > 1 and HEADS * rows > processors // 2 else 1, 64
+    else:
+        head_rows, units = 2 if 1 < rows <= GROUP_ROWS and HEADS * rows > crowd else 1, 64
+    while head_rows < rows and HEADS * -(-rows // head_rows) > most_blocks:
         head_rows *= 2
     return Layout(head_rows, attention_window(head_rows, target), groups, units)
 
@@ -77,7 +83,14 @@ def layout(rows: int, target: Target, processors: int) -> Layout:
 def kernel_defines(rows: int, cut: Layout) -> tuple[str, ...]:
     """The macros of decode.cu for this many rows. All kernels of a step take the same ones, so that they are in one module: a launch that follows a kernel of another module costs about 0.45 us more (H200)."""
     norm_rows = 1 << (rows - 1).bit_length() if rows <= 4 else GROUP_ROWS
-    return f"RA={cut.head_rows}", f"PA={cut.window}", f"NT={cut.groups}", f"NR={norm_rows}", f"UT={cut.units}"
+    return (
+        f"RA={cut.head_rows}",
+        f"PA={cut.window}",
+        f"NT={cut.groups}",
+        f"NR={norm_rows}",
+        f"UT={cut.units}",
+        f"HB={cut.heads}",
+    )
 
 
 def supports_decode_layers(model: GPTSoVITSTextToSemanticModel) -> bool:
@@ -166,7 +179,7 @@ class DecodeLayers:
             rows,
             words,
         )
-        mlp_rows = -(-rows // (GROUP_ROWS * cut.groups))
+        row_blocks, mlp_rows = -(-rows // cut.head_rows), -(-rows // (GROUP_ROWS * cut.groups))
         scale = HEAD_DIM**-0.5 * math.log2(math.e)
         for index, layer in enumerate(layers):
             now, before = index % 2, (index + 1) % 2
@@ -175,7 +188,7 @@ class DecodeLayers:
             qkv, output = self.attention[index]
             up, down = self.mlp[index]
             attention(
-                (-(-rows // cut.head_rows), HEADS),
+                (row_blocks, HEADS) if cut.window else (HEADS // cut.heads, row_blocks),
                 residual,
                 mlp_sums[before],
                 previous.down_projection.bias,

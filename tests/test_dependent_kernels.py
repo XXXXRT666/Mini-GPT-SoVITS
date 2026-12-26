@@ -79,16 +79,18 @@ def test_decode_layouts_follow_the_number_of_processors(target: Target) -> None:
     listed = {variant.defines for variant in listed_variants() if (variant.target, variant.file) == alike}
     for processors, rows in itertools.product(range(1, 257), range(1, MAX_DECODE_LAYER_ROWS + 1)):
         cut = layout(rows, target, processors)
-        assert 8 % cut.head_rows == 0 and cut.window % 64 == 0 and bool(cut.window) == target.dependent
+        assert (
+            8 % cut.head_rows == 0 and cut.window % 64 == 0 and (not cut.window or target.dependent and cut.heads == 1)
+        )
         assert cut.head_rows < 2 * rows and cut.groups <= -(-rows // 8)
         assert kernel_defines(rows, cut) in listed
 
 
 def test_decode_layouts_are_the_measured_ones() -> None:
-    rows = (1, 2, 4, 5, 8, 16, 32, 64)
-    h200 = [(1, 512, 1, 64)] * 3 + [(2, 512, 1, 64)] * 3 + [(4, 320, 1, 64), (4, 320, 2, 64)]
-    rtx_4090 = [(1, 0, 1, 32)] * 3 + [(2, 0, 1, 32)] * 2 + [(4, 0, 1, 64), (8, 0, 1, 64), (8, 0, 2, 64)]
-    rtx_5090 = [(1, 512, 1, 64)] * 4 + [(2, 256, 1, 64)] * 2 + [(4, 128, 2, 64)] * 2
+    rows = (1, 2, 4, 5, 8, 16, 32, 64, 128)
+    h200 = [(1, 512, 1, 64)] * 3 + [(2, 512, 1, 64)] * 3 + [(4, 320, 1, 64), (4, 0, 2, 64, 2), (8, 0, 2, 64, 2)]
+    rtx_4090 = [(1, 0, 1, 32)] * 3 + [(2, 0, 1, 32)] * 2 + [(4, 0, 1, 64), (4, 0, 1, 64, 2)] + [(8, 0, 2, 64, 2)] * 2
+    rtx_5090 = [(1, 512, 1, 64)] * 4 + [(2, 256, 1, 64)] * 2 + [(4, 128, 2, 64)] + [(4, 0, 2, 64)] * 2
     for major, processors, expected in ((9, 132, h200), (8, 128, rtx_4090), (12, 170, rtx_5090)):
         assert [layout(count, TARGETS[major], processors) for count in rows] == [Layout(*cut) for cut in expected]
 

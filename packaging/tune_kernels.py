@@ -37,7 +37,7 @@ from mini_gpt_sovits.t2s.kv_pool import KVPool
 from mini_gpt_sovits.t2s.model import GPTSoVITSTextToSemanticModel
 
 
-ROWS = (1, 2, 4, 8, 16, 32, 64)
+ROWS = (1, 2, 4, 8, 16, 32, 64, 128)
 SENTENCES = (1, 4, 8, 16)
 V5_SENTENCES = (1, 2, 4, 8)
 CACHED_TOKENS = 300
@@ -245,12 +245,15 @@ def layouts(rows: int, target: launcher.Target) -> Iterator[decode_layers.Layout
     """Layouts whose attention block fits in shared memory; only targets with dependent launch have a window."""
     for head_rows, groups, units in product((1, 2, 4, 8), (1, 2), (32, 64)):
         if head_rows > max(rows, 1) or 8 * groups > max(rows, 8):
-            pass
-        elif not target.dependent or head_rows <= 4:
-            window = decode_layers.attention_window(head_rows, target)
-            yield decode_layers.Layout(head_rows, window, groups, units)
+            continue
         else:
             pass
+        if target.dependent and head_rows <= 4:
+            yield decode_layers.Layout(head_rows, decode_layers.attention_window(head_rows, target), groups, units)
+        else:
+            pass
+        for heads in (1, 2):
+            yield decode_layers.Layout(head_rows, 0, groups, units, heads)
 
 
 def sweep_layouts(checkpoint: Path, stream: torch.cuda.Stream, builder: Builder) -> list[dict[str, Any]]:
@@ -258,7 +261,7 @@ def sweep_layouts(checkpoint: Path, stream: torch.cuda.Stream, builder: Builder)
     layers = decoder.runner.decode_layers
     assert layers is not None
     limit, results = layers.prefetch_limit, []
-    cases = [(rows, cut) for rows in (1, 4, 8, 16, 32, 64) for cut in layouts(rows, layers.target)]
+    cases = [(rows, cut) for rows in (1, 4, 8, 16, 32, 64, 128) for cut in layouts(rows, layers.target)]
 
     def use(rows: int, cut: decode_layers.Layout) -> None:
         decode_layers.layout = lambda *_: cut
@@ -270,7 +273,9 @@ def sweep_layouts(checkpoint: Path, stream: torch.cuda.Stream, builder: Builder)
         best = microseconds(stream, decoder.graph(rows).replay, 100)
         mark = "  <- chosen" if cut == chosen(rows, layers.target, layers.processors) else ""
         print(f"  {rows:3d} rows {cut}: {best} us{mark}", flush=True)
-        results.append({"rows": rows, "layout": [cut.head_rows, cut.window, cut.groups, cut.units], "us": best})
+        results.append(
+            {"rows": rows, "layout": [cut.head_rows, cut.window, cut.groups, cut.units, cut.heads], "us": best}
+        )
     decode_layers.layout = chosen
     if not layers.target.dependent:
         for bytes_ahead, rows in product((0, 1 << 20, 2 << 20, 1 << 30), (1, 8, 32)):
