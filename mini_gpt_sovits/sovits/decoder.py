@@ -337,16 +337,20 @@ class Generator(nn.Module):
         for block in self.resblocks:
             for convolution in (*block.convs1, *block.convs2):
                 convolution.weight.data = channels_last_weight(convolution)
-            block.pack_narrow_weights()
         self.conv_post.weight.data = channels_last_weight(self.conv_post)
-        self.packed_conv_post_weight = pack_conv_post_weight(self.conv_post)
+        if current_platform.has_triton():
+            for block in self.resblocks:
+                block.pack_narrow_weights()
+            self.packed_conv_post_weight = pack_conv_post_weight(self.conv_post)
         self.uses_channels_last = True
 
     @torch.no_grad()
     def capture_waveforms(self, frame_capacities: tuple[int, ...], *, max_batch_size: int = 1) -> None:
         """Share a graph pool across short waveforms of up to max_batch_size rows, in ascending capacity."""
         weight = self.conv_pre.weight
-        self.fuse_activations = all(block.convs1[0].dilation[0] == 1 for block in self.resblocks)
+        self.fuse_activations = current_platform.has_triton() and all(
+            block.convs1[0].dilation[0] == 1 for block in self.resblocks
+        )
         stream = torch.cuda.Stream(device=weight.device)
         pool = torch.cuda.graph_pool_handle()
         stream.wait_stream(torch.cuda.current_stream(weight.device))
@@ -381,7 +385,8 @@ class Generator(nn.Module):
             self.forward_channels_last(latent, bias, None, frame_lengths=lengths)
             with torch.cuda.graph(graph, stream=stream, pool=pool, capture_error_mode="thread_local"):
                 # note (XXXXRT666): The inverse flow can leave nonzero padding inside a shorter row. Mask it before the first convolution.
-                valid_mask = frame_mask(lengths, frames) if rows > 1 else None
+                # The unfused convolutions also need a mask for a single short row.
+                valid_mask = frame_mask(lengths, frames) if rows > 1 or not self.fuse_activations else None
                 waveform = self.forward_channels_last(
                     mask_padding(latent, valid_mask),
                     bias,
@@ -457,7 +462,7 @@ class Generator(nn.Module):
             hidden_states = hidden_states + timbre_bias
         else:
             pass
-        if self.fuse_activations and latent.is_cuda and current_platform.has_triton():
+        if self.fuse_activations and latent.is_cuda:
             valid_lengths = (
                 frame_lengths
                 if frame_lengths is not None

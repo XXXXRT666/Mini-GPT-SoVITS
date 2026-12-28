@@ -13,6 +13,7 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 from safetensors.torch import load_file
+from torch.nn.attention.varlen import varlen_attn
 
 from mini_gpt_sovits import nn
 from mini_gpt_sovits.attention import CUDNN_ATTENTION_OFF
@@ -307,6 +308,8 @@ class GPTSoVITSTextToSemanticModel(nn.Module):
         slots: torch.Tensor,
         kv_pool: KVPool,
         max_length: int,
+        *,
+        use_varlen: bool = False,
     ) -> torch.Tensor:
         """Decode one semantic id per row without custom kernels: write its KV at slots, attend over the first lengths positions of its row in kv_pool's token table, return float32 logits.
 
@@ -316,15 +319,29 @@ class GPTSoVITSTextToSemanticModel(nn.Module):
         head_count = self.config.num_attention_heads
         head_dim = self.config.head_dim
         rows = input_ids.shape[0]
-        positions = torch.arange(max_length, device=input_ids.device)
         locations = kv_pool.req_to_token[pool_rows, :max_length].long()
-        valid = (positions < lengths[:, None])[:, None, None, :]
+        if use_varlen:
+            # The graph gathers a fixed width. Only the valid prefix of each row participates in attention.
+            offsets = torch.arange(rows + 1, device=input_ids.device, dtype=torch.int32)
+            starts = offsets * max_length
+            used = lengths.int()
+        else:
+            positions = torch.arange(max_length, device=input_ids.device)
+            valid = (positions < lengths[:, None])[:, None, None, :]
         for layer_id, layer in enumerate(self.layers):
             query, key, value = layer.qkv_projection(hidden_states).view(rows, 3, head_count, head_dim).unbind(1)
             kv_pool.write(layer_id, slots, key, value)
-            keys = kv_pool.keys[layer_id][locations].transpose(1, 2)
-            values = kv_pool.values[layer_id][locations].transpose(1, 2)
-            attended = F.scaled_dot_product_attention(query[:, :, None], keys, values, valid)
+            keys = kv_pool.keys[layer_id][locations]
+            values = kv_pool.values[layer_id][locations]
+            if use_varlen:
+                attended = varlen_attn(
+                    query, keys.flatten(0, 1), values.flatten(0, 1), offsets, starts, 1, max_length, seqused_k=used
+                )
+                assert isinstance(attended, torch.Tensor)
+            else:
+                attended = F.scaled_dot_product_attention(
+                    query[:, :, None], keys.transpose(1, 2), values.transpose(1, 2), valid
+                )
             hidden_states = layer.close_block(hidden_states, attended.reshape(rows, -1), fuses_relu=self.fuses_relu)
         return self.compute_logits(hidden_states)
 

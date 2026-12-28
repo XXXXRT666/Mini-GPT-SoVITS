@@ -278,6 +278,7 @@ class Vocoder:
         block_cache_threshold: float | None,
         block_cache_warmup_steps: int | None,
         block_cache_downsample: int,
+        cuda_graphs: bool = True,
     ) -> None:
         self.device = device
         use_v5dev_graphs = sovits_config.version == "v5dev" and supports_v5_block_graphs(device, dtype)
@@ -330,6 +331,7 @@ class Vocoder:
                     device=device,
                     dtype=dtype,
                     max_batch_size=self.batch_size,
+                    cuda_graphs=cuda_graphs,
                 )
             if self.stream is not None:
                 self.stream.synchronize()

@@ -44,7 +44,7 @@ LAYER_NORM_EPSILON = 1e-6
 BLOCK_MODULATION_COUNT = 6
 FINAL_MODULATION_COUNT = 2
 
-# note (XXXXRT666): eager SDPA takes a boolean [rows, frames, 1] mask, captured attention takes offsets and used key lengths
+# SDPA takes a boolean [rows, frames, 1] mask. Varlen takes offsets and used key lengths.
 AttentionLayout = torch.Tensor | tuple[torch.Tensor, torch.Tensor] | None
 
 
@@ -419,7 +419,7 @@ def run_full_step_graph(
     block_modulations: torch.Tensor,
     final_modulation: torch.Tensor,
     rotary_phases: torch.Tensor,
-    attention_layout: tuple[torch.Tensor, torch.Tensor],
+    attention_layout: AttentionLayout,
     velocity_output: torch.Tensor,
 ) -> None:
     """Run InputEmbedding, all transformer blocks, final modulated norm and proj_out inside one CUDA graph."""
@@ -457,7 +457,7 @@ def run_graph_blocks(
     workspace: torch.Tensor,
     block_modulations: torch.Tensor,
     rotary_phases: torch.Tensor,
-    attention_layout: tuple[torch.Tensor, torch.Tensor],
+    attention_layout: AttentionLayout,
 ) -> None:
     """Run a nonempty block range, writing the last residual back to the input buffer."""
     hidden_states = workspace
@@ -506,6 +506,16 @@ class DiTBlockGraph:
         self.offsets = torch.arange(rows + 1, device=weight.device, dtype=torch.int32) * frames
         self.valid_frames = torch.full((rows,), frames, device=weight.device, dtype=torch.int32)
         self.rotary_phases = compute_rotary_phases(frames, weight.device)
+
+        def attention_layout() -> AttentionLayout:
+            if current_platform.supports_paged_fa3(weight.device) or current_platform.supports_torch_varlen(
+                weight.device
+            ):
+                return self.offsets, self.valid_frames
+            # Build the key mask inside the graph so every replay sees the current lengths.
+            positions = torch.arange(frames, device=weight.device)
+            return (positions < self.valid_frames[:, None]).unsqueeze(-1)
+
         if self.is_full_step:
             self.noisy_mel: torch.Tensor | None = (
                 weight.new_zeros(rows, frames, MEL_CHANNELS)
@@ -545,7 +555,7 @@ class DiTBlockGraph:
                     self.modulations,
                     self.final_modulation,
                     self.rotary_phases,
-                    (self.offsets, self.valid_frames),
+                    attention_layout(),
                     self.velocity,
                 )
 
@@ -561,7 +571,7 @@ class DiTBlockGraph:
                     self.hidden_states,
                     self.modulations,
                     self.rotary_phases,
-                    (self.offsets, self.valid_frames),
+                    attention_layout(),
                 )
 
         stream.wait_stream(torch.cuda.current_stream(weight.device))

@@ -109,7 +109,7 @@ class Pipeline:
             reference_cache=options.reference_cache,
         )
         stream = self.preprocessor.stream
-        if stream is not None and options.cuda_graphs and torch.cuda.get_device_capability(device)[0] >= 8:
+        if stream is not None and options.cuda_graphs and is_cuda:
             # note (XXXXRT666): the single frontend thread consumes each replay before reusing the shared graph pool.
             pool = torch.cuda.graph_pool_handle()
             reference_encoder.capture_graphs(stream, pool)
@@ -150,6 +150,7 @@ class Pipeline:
             device=device,
             dtype=dtype,
             max_batch_size=options.vocoder_batch_size,
+            cuda_graphs=options.cuda_graphs,
             block_cache=options.block_cache,
             block_cache_threshold=options.block_cache_threshold,
             block_cache_warmup_steps=options.block_cache_warmup_steps,

@@ -137,7 +137,9 @@ def supports_fast_bert(model: BertModel) -> bool:
         current_platform.has_triton()
         and weight.device.type == "cuda"
         and weight.dtype == torch.float16
-        and torch.cuda.get_device_capability(weight.device)[0] >= 8
+        and (
+            current_platform.supports_paged_fa3(weight.device) or current_platform.supports_torch_varlen(weight.device)
+        )
         and config.hidden_act == "gelu"
         and config.hidden_size % config.num_attention_heads == 0
         and head_dim == FAST_BERT_HEAD_DIM

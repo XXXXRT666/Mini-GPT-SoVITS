@@ -212,6 +212,7 @@ class SoVITSSynthesizer(SemanticCodec):
         device: torch.device,
         dtype: torch.dtype,
         max_batch_size: int,
+        cuda_graphs: bool = True,
     ) -> SoVITSSynthesizer:
         """Load the sovits/ weights export_sovits_checkpoint wrote into a checkpoint directory; dtype is the waveform generator's."""
         with torch.device("meta"):
@@ -222,9 +223,9 @@ class SoVITSSynthesizer(SemanticCodec):
         )
         # note (XXXXRT666): only the generator leaves float32; fp16 in the cheap 50 Hz prior encoder alone cuts waveform SNR from about 50 dB to 34 dB (H200)
         model.dec.to(dtype=dtype)
-        if is_channels_last_conv_device(device):
+        if cuda_graphs and is_channels_last_conv_device(device):
             model.dec.use_channels_last()
-            if dtype == torch.float16 and torch.cuda.get_device_capability(device)[0] >= 8:
+            if dtype == torch.float16:
                 model.dec.capture_waveforms(
                     WAVEFORM_FRAME_CAPACITIES,
                     max_batch_size=max_batch_size if config.uses_speaker_embedding else 1,

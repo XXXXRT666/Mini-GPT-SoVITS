@@ -7,7 +7,9 @@ Each request's sampling state lives on the device in its request row (the semant
 from __future__ import annotations
 
 import bisect
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from itertools import product
 
 import numpy as np
@@ -38,7 +40,7 @@ from mini_gpt_sovits.t2s.decode_kernels import (
 )
 from mini_gpt_sovits.t2s.decode_layers import MAX_DECODE_LAYER_ROWS, DecodeLayers, supports_decode_layers
 from mini_gpt_sovits.t2s.kv_pool import KVPool
-from mini_gpt_sovits.t2s.model import GPTSoVITSTextToSemanticModel
+from mini_gpt_sovits.t2s.model import GPTSoVITSTextToSemanticModel, padded_prefix_mask
 from mini_gpt_sovits.t2s.murmur_hash import multinomial_with_seed
 from mini_gpt_sovits.t2s.row_graphs import RowGraphs
 from mini_gpt_sovits.t2s.top_k import SEMANTIC_VOCAB_SIZE, draw_top_k
@@ -56,6 +58,8 @@ SAMPLER_GRAPH_WARMUP_RUNS = 2
 PREFILL_ROW_CAPACITIES = (1, 2, 4, 6, 8, 12)
 # note (XXXXRT666): typical split prompts fit 320 tokens. An eight-row prefill on H200 took 4.82 ms at 320 versus 5.48 ms at 384.
 PREFILL_TOKEN_CAPACITIES = (320, 384)
+# Short utterances and split sentences avoid gathering the entire unsplit KV context at each layer.
+PYTORCH_DECODE_LENGTHS = (512, 1536)
 
 
 @dataclass(kw_only=True)
@@ -229,6 +233,19 @@ class PrefillGraph:
 
         def prefill() -> torch.Tensor:
             lengths, phones = self.counts.unbind()
+            if not current_platform.has_triton():
+                positions = torch.arange(token_capacity, device=device)
+                valid = positions < lengths[:, None]
+                mask = padded_prefix_mask(positions, valid, phones)
+                # Never write through stale slot numbers left by a longer prompt.
+                locations = self.locations.masked_fill(~valid, 0).flatten()
+                hidden = self.embeddings.flatten(0, 1)
+                for index, layer in enumerate(model.layers):
+                    projected = layer.qkv_projection(hidden)
+                    _, key, value = projected.view(-1, 3, config.num_attention_heads, config.head_dim).unbind(1)
+                    kv_pool.write(index, locations, key, value)
+                    hidden = layer.close_block(hidden, layer.prefill_attention(projected, mask))
+                return model.compute_logits(hidden[self.starts + (lengths - 1).clamp_min(0)])
             return prefill_rows(
                 model,
                 kv_pool,
@@ -305,7 +322,7 @@ def sampler_graph_batch_sizes(max_rows: int) -> tuple[int, ...]:
 class TextToSemanticRunner:
     """Prefill composes phone and semantic embeddings; every step draws with the GPT-SoVITS sampler on the device.
 
-    With CUDA graphs on an NVIDIA GPU with Triton, prefill replays captured row and token buckets and decode replays one captured step per padded batch size, several steps per host round.
+    PyTorch graphs replay one decode step per host round. With Triton the engine can run several steps per round.
     """
 
     def __init__(
@@ -325,9 +342,9 @@ class TextToSemanticRunner:
         cuda_graphs = cuda_graphs and is_cuda
         model.fuses_relu = cuda_graphs and current_platform.has_triton() and model.position_table.dtype == torch.float16
         # note (XXXXRT666): one row past the request rows is scratch; padded rows of a captured sampler batch read and advance it
-        self.scratch_pool_row = kv_pool.req_to_token.shape[0]
-        model.allocate_request_state(self.scratch_pool_row)
-        pool_row_count = self.scratch_pool_row + 1
+        pool_row_count = kv_pool.req_to_token.shape[0]
+        self.scratch_pool_row = pool_row_count - 1
+        model.allocate_request_state(pool_row_count)
         self.seen_semantic_ids = torch.zeros((pool_row_count, config.vocab_size), dtype=torch.bool, device=device)
         self.seeded_rows = torch.zeros(pool_row_count, dtype=torch.bool, device=device)
         self.generated_counts = torch.zeros(pool_row_count, dtype=torch.int64, device=device)
@@ -347,6 +364,10 @@ class TextToSemanticRunner:
         self.sampler_graphs: dict[int, torch.cuda.CUDAGraph] = {}
         self.top_k_graphs: dict[int, torch.cuda.CUDAGraph] = {}
         self.decode_graphs: dict[int, torch.cuda.CUDAGraph] = {}
+        self.plain_graphs: dict[int, dict[int, torch.cuda.CUDAGraph]] = {}
+        if cuda_graphs and not current_platform.has_triton() and kv_pool.dtype == torch.float16:
+            context = kv_pool.req_to_token.shape[1]
+            self.plain_graphs = {min(n, context): {} for n in (*PYTORCH_DECODE_LENGTHS, context)}
         # note (XXXXRT666): without the top-k kernel, rows burst through these with the sorted sampler.
         self.general_decode_graphs: dict[int, torch.cuda.CUDAGraph] = {}
         self.prefill_graphs: dict[tuple[int, int], PrefillGraph] = {}
@@ -363,7 +384,7 @@ class TextToSemanticRunner:
         self.decode_layers = DecodeLayers(model) if uses_row_graphs else None
         # note (XXXXRT666): whole prefills and bursts, in place of the graphs of single prefills and steps
         self.row_graphs: RowGraphs | None = None
-        if self.fused_prefill and not uses_row_graphs:
+        if self.plain_graphs or (self.fused_prefill and not uses_row_graphs):
             capture_stream = torch.cuda.Stream(device=device)
             pool = torch.cuda.graph_pool_handle()
             self.prefill_graphs = {
@@ -417,6 +438,7 @@ class TextToSemanticRunner:
         self.burst_last_tokens = torch.zeros(largest, dtype=torch.int64, device=device)
         memory_pool = torch.cuda.graph_pool_handle()
         capture_stream = torch.cuda.Stream(device=device)
+        draws: list[tuple[dict[int, torch.cuda.CUDAGraph], Callable[[int], None]]]
         # note (XXXXRT666): the top-k kernel applies every top_k and top_p, so the sorted sampler is captured only where the kernel is not
         if current_platform.has_triton() and vocab_size == SEMANTIC_VOCAB_SIZE:
             draws = [(self.top_k_graphs, self.draw_top_k_rows)]
@@ -424,10 +446,10 @@ class TextToSemanticRunner:
         else:
             draws = [(self.sampler_graphs, self.draw_graph_rows)]
             decode = self.general_decode_graphs, self.decode_general_rows
-        if self.prefill_graphs:
+        if self.fused_prefill and self.prefill_graphs:
             draws.append(decode)
-        else:
-            pass
+        for width, buckets in reversed(self.plain_graphs.items()):
+            draws.append((buckets, partial(self.decode_pytorch_rows, width)))
         with torch.no_grad():
             for batch_size, (graphs, draw) in product(reversed(self.sampler_graph_batch_sizes), draws):
                 capture_stream.wait_stream(torch.cuda.current_stream(device))
@@ -461,6 +483,22 @@ class TextToSemanticRunner:
             )
         else:
             pass
+
+    def decode_pytorch_rows(self, width: int, batch_size: int) -> None:
+        """Capture the KV write, all decoder layers and sampling as one PyTorch step."""
+        rows, lengths, slots = self.decode_inputs[:3, :batch_size].unbind()
+        self.kv_pool.req_to_token[rows, lengths] = slots.int()
+        logits = self.model(
+            self.last_tokens[rows],
+            lengths + 1,
+            rows,
+            slots,
+            self.kv_pool,
+            width,
+            use_varlen=current_platform.supports_torch_varlen(self.device),
+        )
+        self.graph_logits[:batch_size].copy_(logits)
+        self.draw_graph_rows(batch_size)
 
     def decode_top_k_rows(self, batch_size: int) -> None:
         """Capture one full step over the live request table, without repacking KV indices."""
@@ -802,17 +840,28 @@ class TextToSemanticRunner:
         max_length: int,
         states: list[TextToSemanticState],
     ) -> torch.Tensor:
-        """One eager step: each row writes its input's KV at slots, attends over seq_lens + 1 positions and draws; returns the draws [rows]."""
-        self.kv_pool.req_to_token[pool_rows, seq_lens] = slots.to(torch.int32)
-        logits = self.model(
-            self.last_tokens[pool_rows],
-            seq_lens + 1,
-            pool_rows,
-            slots,
-            self.kv_pool,
-            max_length,
-        )
-        next_token_ids = self.sample(logits, pool_rows, states)
+        """One step per row, using a captured PyTorch graph when available."""
+        if self.plain_graphs:
+            count = len(states)
+            capacity = self.sampler_graph_batch_sizes[bisect.bisect_left(self.sampler_graph_batch_sizes, count)]
+            torch.stack((pool_rows, seq_lens, slots), out=self.decode_inputs[:3, :count])
+            if count < capacity:
+                self.graph_pool_rows[count:capacity].fill_(self.scratch_pool_row)
+                self.decode_inputs[1:3, count:capacity].zero_()
+            width = next(n for n in self.plain_graphs if max_length <= n)
+            self.plain_graphs[width][capacity].replay()
+            next_token_ids = self.graph_next_token_ids[:count].clone()
+        else:
+            self.kv_pool.req_to_token[pool_rows, seq_lens] = slots.to(torch.int32)
+            logits = self.model(
+                self.last_tokens[pool_rows],
+                seq_lens + 1,
+                pool_rows,
+                slots,
+                self.kv_pool,
+                max_length,
+            )
+            next_token_ids = self.sample(logits, pool_rows, states)
         self.last_tokens[pool_rows] = next_token_ids
         return next_token_ids
 

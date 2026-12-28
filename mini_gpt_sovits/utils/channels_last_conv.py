@@ -11,8 +11,8 @@ from mini_gpt_sovits.platform import current_platform
 
 
 def is_channels_last_conv_device(device: torch.device) -> bool:
-    """Channels-last convs run only on NVIDIA CUDA with Triton, which fuses the activations between them."""
-    return current_platform.has_triton() and device.type == "cuda"
+    """cuDNN handles the convolutions. Triton is optional for the activations between them."""
+    return device.type == "cuda" and current_platform.is_cuda()
 
 
 def channels_last_strides(weight: torch.Tensor) -> torch.Tensor:

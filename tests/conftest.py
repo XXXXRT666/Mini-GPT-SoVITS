@@ -10,6 +10,7 @@ collect_ignore = (
         "test_dependent_kernels.py",
         "test_kv_pool.py",
         "test_lru_cache.py",
+        "test_pytorch_graphs.py",
         "test_reference.py",
         "test_request.py",
         "test_server.py",

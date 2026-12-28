@@ -46,7 +46,7 @@ def pool_slot_count(
 
 
 class KVPool:
-    """keys and values are per layer [slots, heads, head_dim]; req_to_token is [rows, context] int32, the slot of each row's positions.
+    """keys and values are per layer [slots, heads, head_dim]; req_to_token maps each row and position to a slot. Its last row is reserved for graph padding.
 
     Allocation and freeing run on the host thread that owns the pool.
     """
@@ -65,7 +65,7 @@ class KVPool:
     ) -> None:
         self.keys = [torch.zeros(slots + 1, heads, head_dim, dtype=dtype, device=device) for _ in range(layers)]
         self.values = [torch.zeros(slots + 1, heads, head_dim, dtype=dtype, device=device) for _ in range(layers)]
-        self.req_to_token = torch.zeros(rows, context_length, dtype=torch.int32, device=device)
+        self.req_to_token = torch.zeros(rows + 1, context_length, dtype=torch.int32, device=device)
         self.slot_count = slots
         self.free_slots = np.arange(slots, 0, -1, dtype=np.int32)
         self.available = slots
