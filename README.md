@@ -4,7 +4,7 @@ English | [简体中文](README_zh.md)
 
 Mini-GPT-SoVITS is a lightweight, high-performance inference server for [GPT-SoVITS](https://github.com/bilibili/GPT-SoVITS) on NVIDIA GPUs (Linux and Windows) and Apple Silicon Macs. On NVIDIA GPUs it runs on PyTorch and its own CUDA kernels; on macOS it is a C++ program built on [MLX](https://github.com/ml-explore/mlx) that needs no Python at run time.
 
-On a single H200, it generates **295–1,377 seconds of audio per second** at 128 concurrent requests, depending on the model, and the first audio of a single sentence arrives in **18–33 ms**. Synthesizing a 10,000-character Chinese document (about 29 minutes of audio) takes only **0.9–5.8 s**, an RTF of **0.0005–0.0033**; on an RTX 4060 Ti it takes **6–43 s**. See [Benchmark](#benchmark).
+On a single H200 with 128 concurrent WAV requests, the four models generate **289.7–1,510.6 seconds of audio per second**. With one streaming request, the first audio for a short sentence arrives in **23.8–39.5 ms**. A 10,000-character Chinese document (about 40.5 minutes of audio) takes **1.35–7.56 s**. See [Benchmark](#benchmark).
 
 The project is ported from the [GPT-SoVITS support](https://sgl-project.github.io/sglang-omni/cookbook/gpt_sovits.html) in [SGLang-Omni](https://github.com/sgl-project/sglang-omni), with the SGLang dependency removed.
 
@@ -89,30 +89,96 @@ mini-gpt-sovits --model my-voice
 
 ## Benchmark
 
-Each GPU ran a single server.
-
-- **Concurrent requests**: C1 to C128 are 1 to 128 concurrent WAV requests at the default settings, in seconds of audio generated per second. Startup time runs from process start until the server accepts requests; peak memory is the maximum GPU memory in use during the whole run.
-- **Streaming**: one PCM request at a time, with `--max-rows 128` and `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`. TTFB is the time from sending the request to receiving the first audio chunk. The short prompt is a single sentence; 1k and 10k are Chinese documents of 1,000 and 10,000 characters. RTF is the total time divided by the audio length. At the default 32 rows, the 10k document takes 5–26% longer with V2 Pro and V2 ProPlus and up to 7% longer with V5; the other columns differ by at most about 8%.
+C is the number of concurrent requests on one GPU. Throughput (×) is the number of audio seconds generated per second. TTFT measures time from request submission to the first nonempty audio chunk. End-to-end latency includes the last chunk. RTF is elapsed time divided by audio duration.
 
 ### H200
 
-Concurrent requests:
+Each model ran on its own H200 on a shared Xeon Platinum 8480C host. The clients ran on the same host. [Reproduction instructions and scripts](benchmarks/README.md)
 
-| Model | C1 | C8 | C32 | C128 | C128 P95 latency ms | Startup s | Peak memory GiB |
-|:---|---:|---:|---:|---:|---:|---:|---:|
-| V2 Pro | 176 | 738 | 1,136 | 1,377 | 503 | 11.9 | 9.6 |
-| V2 ProPlus | 173 | 688 | 1,056 | 1,223 | 565 | 13.6 | 10.4 |
-| V5turbo | 141 | 438 | 665 | 721 | 960 | 13.6 | 11.1 |
-| V5dev | 102 | 224 | 285 | 295 | 2,473 | 12.7 | 12.2 |
+- **Fixed reference**. We cycled through 2,020 [SeedTTS Chinese](https://huggingface.co/datasets/zhaochenyang20/seed-tts-eval/tree/main/zh) sentences with one 5.616 s reference clip at the default 32 rows. Each concurrency level had a 5 s warmup and a 25 s completion window. Full WAV responses ran separately. Streaming throughput and TTFT came from the same PCM requests.
+- **Single-request streaming**. We used the same clip and 128 rows to measure a short sentence and synthetic 1,000- and 10,000-character Chinese texts. Times are medians.
+- **New references**. Each request used a different clip and transcript at the default 32 rows. We pooled two runs per concurrency, including drain time. C128 used a fresh server with 512 measured requests per run.
 
-Streaming:
+**Fixed reference, full WAV throughput (×)**
 
-| Model | Short TTFB ms | 1k TTFB ms | 1k total s | 10k TTFB ms | 10k total s | 10k RTF |
+| Model | C1 | C8 | C16 | C32 | C64 | C128 |
 |:---|---:|---:|---:|---:|---:|---:|
-| V2 Pro | 18.4 | 27.8 | 0.162 | 32.9 | 0.87 | 0.00049 |
-| V2 ProPlus | 18.6 | 28.9 | 0.178 | 33.6 | 1.02 | 0.00058 |
-| V5turbo | 24.5 | 33.7 | 0.283 | 38.7 | 2.04 | 0.0012 |
-| V5dev | 33.2 | 44.5 | 0.666 | 49.8 | 5.79 | 0.0033 |
+| V2 Pro | 174.6 | 757.8 | 1,046.7 | 1,263.5 | 1,508.9 | 1,510.6 |
+| V2 ProPlus | 171.6 | 699.2 | 945.7 | 1,117.7 | 1,324.9 | 1,315.6 |
+| V5turbo | 142.9 | 427.5 | 554.8 | 688.2 | 753.6 | 755.5 |
+| V5dev | 99.5 | 216.5 | 261.6 | 287.3 | 284.5 | 289.7 |
+
+**Fixed reference, streaming throughput (×)**
+
+| Model | C1 | C8 | C16 | C32 | C64 | C128 |
+|:---|---:|---:|---:|---:|---:|---:|
+| V2 Pro | 174.6 | 748.2 | 1,023.4 | 1,248.9 | 1,421.4 | 1,389.1 |
+| V2 ProPlus | 172.3 | 694.1 | 930.3 | 1,115.2 | 1,234.1 | 1,220.4 |
+| V5turbo | 142.9 | 426.9 | 560.2 | 691.1 | 759.6 | 757.7 |
+| V5dev | 100.2 | 216.3 | 262.0 | 283.1 | 283.1 | 283.8 |
+
+**Fixed reference, streaming TTFT p50 (ms)**
+
+| Model | C1 | C8 | C16 | C32 | C64 | C128 |
+|:---|---:|---:|---:|---:|---:|---:|
+| V2 Pro | 33 | 61 | 89 | 146 | 256 | 527 |
+| V2 ProPlus | 33 | 65 | 98 | 163 | 296 | 598 |
+| V5turbo | 39 | 108 | 166 | 268 | 485 | 978 |
+| V5dev | 54 | 218 | 362 | 650 | 1310 | 2654 |
+
+**Single-request streaming**
+
+| Model | Short TTFT ms | 1k TTFT ms | 1k total s | 10k TTFT ms | 10k total s | 10k RTF |
+|:---|---:|---:|---:|---:|---:|---:|
+| V2 Pro | 23.8 | 39.9 | 0.225 | 42.4 | 1.35 | 0.00056 |
+| V2 ProPlus | 24.6 | 39.0 | 0.274 | 43.0 | 1.87 | 0.00077 |
+| V5turbo | 29.9 | 49.7 | 0.364 | 54.8 | 2.79 | 0.00115 |
+| V5dev | 39.5 | 75.4 | 0.849 | 79.8 | 7.56 | 0.00311 |
+
+<details>
+<summary>A new reference clip for each request</summary>
+
+**Streaming throughput with new references (×)**
+
+| Model | C1 | C8 | C16 | C32 | C64 | C128 |
+|:---|---:|---:|---:|---:|---:|---:|
+| V2 Pro | 109.6 | 275.9 | 391.8 | 447.2 | 456.7 | 427.4 |
+| V2 ProPlus | 110.0 | 264.8 | 371.3 | 426.2 | 423.8 | 407.9 |
+| V5turbo | 83.8 | 201.5 | 249.6 | 278.9 | 285.5 | 293.6 |
+| V5dev | 68.1 | 109.3 | 118.5 | 125.9 | 136.5 | 137.5 |
+
+**TTFT with new references, p50 (ms)**
+
+| Model | C1 | C8 | C16 | C32 | C64 | C128 |
+|:---|---:|---:|---:|---:|---:|---:|
+| V2 Pro | 44.9 | 124.6 | 192.5 | 369.9 | 719.7 | 1545.6 |
+| V2 ProPlus | 45.3 | 131.3 | 201.5 | 392.4 | 796.7 | 1631.2 |
+| V5turbo | 54.7 | 196.7 | 364.9 | 607.1 | 1079.2 | 2098.1 |
+| V5dev | 76.8 | 401.3 | 790.4 | 1382.2 | 2304.0 | 4554.0 |
+
+**End-to-end latency with new references, p50 (ms)**
+
+| Model | C1 | C8 | C16 | C32 | C64 | C128 |
+|:---|---:|---:|---:|---:|---:|---:|
+| V2 Pro | 45.0 | 124.7 | 192.7 | 370.0 | 719.8 | 1545.7 |
+| V2 ProPlus | 45.4 | 131.4 | 201.5 | 392.5 | 796.8 | 1631.4 |
+| V5turbo | 54.9 | 196.9 | 365.2 | 607.3 | 1079.4 | 2098.2 |
+| V5dev | 76.9 | 401.5 | 790.7 | 1382.4 | 2304.1 | 4554.3 |
+
+</details>
+
+**Full WAV latency and resource use**
+
+| Model | C128 P95 latency ms | Startup s | Peak memory GiB |
+|:---|---:|---:|---:|
+| V2 Pro | 524 | 23.7 | 7.5 |
+| V2 ProPlus | 602 | 23.5 | 10.7 |
+| V5turbo | 1,077 | 23.2 | 8.9 |
+| V5dev | 3,028 | 23.7 | 9.5 |
+
+### Other devices
+
+The GeForce WAV and single-request streaming results come from an [earlier benchmark](https://github.com/XXXXRT666/Mini-GPT-SoVITS/pull/1) with different inputs and timing. Concurrent requests used the default 32 rows. Single-request streaming used 128 rows unless noted.
 
 <details>
 <summary><b>RTX 5090</b></summary>
@@ -128,7 +194,7 @@ Concurrent requests:
 
 Streaming:
 
-| Model | Short TTFB ms | 1k TTFB ms | 1k total s | 10k TTFB ms | 10k total s | 10k RTF |
+| Model | Short TTFT ms | 1k TTFT ms | 1k total s | 10k TTFT ms | 10k total s | 10k RTF |
 |:---|---:|---:|---:|---:|---:|---:|
 | V2 Pro | 19.6 | 27.4 | 0.190 | 29.9 | 1.20 | 0.00068 |
 | V2 ProPlus | 20.4 | 28.2 | 0.217 | 31.4 | 1.50 | 0.00085 |
@@ -151,7 +217,7 @@ Concurrent requests:
 
 Streaming:
 
-| Model | Short TTFB ms | 1k TTFB ms | 1k total s | 10k TTFB ms | 10k total s | 10k RTF |
+| Model | Short TTFT ms | 1k TTFT ms | 1k total s | 10k TTFT ms | 10k total s | 10k RTF |
 |:---|---:|---:|---:|---:|---:|---:|
 | V2 Pro | 30.8 | 49.0 | 0.312 | 54.8 | 2.01 | 0.0011 |
 | V2 ProPlus | 32.5 | 50.5 | 0.362 | 57.0 | 2.39 | 0.0014 |
@@ -159,6 +225,18 @@ Streaming:
 | V5dev | 60.8 | 86.6 | 1.449 | 93.4 | 12.99 | 0.0074 |
 
 V5dev streams were measured at the default 32 rows.
+
+**SeedTTS Chinese streaming with V2 Pro**
+
+Each cell shows throughput (×) / TTFT p50 (ms).
+
+| Reference cache | C1 | C8 | C16 | C32 | C64 |
+|:---|---:|---:|---:|---:|---:|
+| Hit | 100.1× / 57 | 436.3× / 104 | 589.9× / 155 | 712.6× / 256 | 736.0× / 495 |
+| Miss | 84.7× / 64.8 | 281.6× / 150.0 | 354.4× / 237.4 | 390.9× / 427.5 | 398.8× / 830.0 |
+
+- **Hits** reused one 16 kHz clip and transcript. We counted requests completed in the 25 s after a 5 s warmup at each concurrency.
+- **Misses** used a different 24 kHz clip and transcript per request. We pooled two runs, timing each through the last response.
 
 </details>
 
@@ -176,7 +254,7 @@ Concurrent requests:
 
 Streaming:
 
-| Model | Short TTFB ms | 1k TTFB ms | 1k total s | 10k TTFB ms | 10k total s | 10k RTF |
+| Model | Short TTFT ms | 1k TTFT ms | 1k total s | 10k TTFT ms | 10k total s | 10k RTF |
 |:---|---:|---:|---:|---:|---:|---:|
 | V2 Pro | 46.0 | 78.0 | 0.597 | 84.0 | 4.39 | 0.0025 |
 | V2 ProPlus | 48.6 | 80.3 | 0.720 | 87.2 | 5.57 | 0.0032 |
@@ -199,7 +277,7 @@ Concurrent requests:
 
 Streaming:
 
-| Model | Short TTFB ms | 1k TTFB ms | 1k total s | 10k TTFB ms | 10k total s | 10k RTF |
+| Model | Short TTFT ms | 1k TTFT ms | 1k total s | 10k TTFT ms | 10k total s | 10k RTF |
 |:---|---:|---:|---:|---:|---:|---:|
 | V2 Pro | 66.5 | 110.5 | 0.830 | 114.3 | 5.95 | 0.0034 |
 | V2 ProPlus | 69.1 | 115.1 | 0.977 | 119.7 | 7.40 | 0.0042 |
@@ -223,7 +301,7 @@ Streaming:
 
 End to end:
 
-| Model | One sentence (4 s of audio) | Stream TTFB | 1,000 characters (176 s of audio) | 1,000-character RTF | Peak memory |
+| Model | One sentence (4 s of audio) | Stream TTFT | 1,000 characters (176 s of audio) | 1,000-character RTF | Peak memory |
 |:---|---:|---:|---:|---:|---:|
 | V2 Pro | 0.26 s | 0.21 s | 6.1 s | 0.035 | 2.0 GiB |
 | V2 ProPlus | 0.31 s | 0.23 s | 8.7 s | 0.049 | 2.3 GiB |
@@ -231,22 +309,6 @@ End to end:
 | V5dev | 1.76 s | 1.47 s | 82.0 s | 0.466 | 2.4 GiB |
 
 </details>
-
-### SeedTTS Chinese streaming with V2 Pro
-
-Each cell shows **throughput (seconds of audio per second) / median time to first audio (ms)** from the same streaming requests. The client ran on the same host as the server and kept 1 to 64 [SeedTTS Chinese](https://huggingface.co/datasets/zhaochenyang20/seed-tts-eval/tree/main/zh) requests in flight. Each server used one GPU and the default 32 rows.
-
-| GPU | CPU | Reference cache | C1 | C8 | C16 | C32 | C64 |
-|:---|:---|:---|---:|---:|---:|---:|---:|
-| H200 | Xeon Platinum 8480C | Hit | 151.9× / 37 | 649.3× / 69 | 929.2× / 97 | 1,178.2× / 154 | 1,304.3× / 267 |
-| H200 | Xeon Platinum 8480C | Miss | 90.1× / 55.3 | 211.1× / 179.8 | 353.4× / 238.3 | 331.3× / 515.4 | 345.8× / 951.2 |
-| RTX 4090 | Ryzen 9 9900X | Hit | 100.1× / 57 | 436.3× / 104 | 589.9× / 155 | 712.6× / 256 | 736.0× / 495 |
-| RTX 4090 | Ryzen 9 9900X | Miss | 84.7× / 64.8 | 281.6× / 150.0 | 354.4× / 237.4 | 390.9× / 427.5 | 398.8× / 830.0 |
-
-- **Hit** — All requests reused one 5.616 s reference (16 kHz) and its transcript. At each concurrency, we counted requests completed during the 25 s after a 5 s warmup, cycling through 2,020 shuffled sentences.
-- **Miss** — Each request used a different 24 kHz reference and transcript. Each of two fresh server runs used 24 warmup requests, then 72, 128, 160, 192 and 288 requests at the five concurrency levels. We pooled latencies and divided total audio duration by total elapsed time, including the last responses.
-
-Both H200 rows and the RTX 4090 miss row used the [six-graph HuBERT implementation](https://github.com/XXXXRT666/Mini-GPT-SoVITS/tree/38cda5194dac1d26564ef0682e96c250892073a8). The RTX 4090 hit row comes from a run with the [earlier implementation](https://github.com/XXXXRT666/Mini-GPT-SoVITS/tree/f2c8d78e73ca08b7555a88ec9bf266a1e2f702e7). Different inputs and timing windows also contribute to the gap between hits and misses.
 
 ## Notes
 
