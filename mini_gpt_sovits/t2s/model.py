@@ -7,7 +7,7 @@ Prefill attends over each request's phones bidirectionally and its semantic ids 
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from pathlib import Path
 
 import torch
@@ -21,7 +21,6 @@ from mini_gpt_sovits.t2s.kv_pool import KVPool
 
 
 SINUSOID_BASE = 10000.0
-ResidualNorm = Callable[[torch.Tensor, torch.Tensor, nn.LayerNorm], torch.Tensor]
 # note (XXXXRT666): a 9 MiB boolean mask keeps the 54-row document prefill batched on H200, with room for 64 rows of 384 tokens.
 MAX_BATCHED_PREFILL_MASK_ELEMENTS = 64 * 384**2
 # note (XXXXRT666): the mixed prefill lengths (197, 255, 309, 767) use just under three times the unpadded attention area.
@@ -79,10 +78,6 @@ def padded_prefix_mask(positions: torch.Tensor, valid: torch.Tensor, phone_count
     return allowed[:, None]
 
 
-def residual_layer_norm(residual: torch.Tensor, update: torch.Tensor, norm: nn.LayerNorm) -> torch.Tensor:
-    return norm(residual + update)
-
-
 class GPTSoVITSDecoderLayer(nn.Module):
     """Post-norm layer: fused-QKV attention, then a ReLU feed-forward, each closed by LayerNorm of the residual sum."""
 
@@ -110,15 +105,12 @@ class GPTSoVITSDecoderLayer(nn.Module):
         self,
         hidden_states: torch.Tensor,
         attention_output: torch.Tensor,
-        fused_norm: ResidualNorm | None = None,
+        *,
+        fuses_relu: bool = False,
     ) -> torch.Tensor:
         """Attention residual and norm, then the feed-forward residual and norm."""
-        normalize = fused_norm if fused_norm is not None else residual_layer_norm
-        projected = self.output_projection(attention_output)
-        hidden_states = normalize(hidden_states, projected, self.attention_norm)
-        if fused_norm is None:
-            activated = F.relu(self.up_projection(hidden_states))
-        else:
+        hidden_states = self.attention_norm(hidden_states + self.output_projection(attention_output))
+        if fuses_relu:
             # note (XXXXRT666): keep the bias one-dimensional so cuBLASLt can apply bias and ReLU in the projection epilogue.
             activated = torch._addmm_activation(  # noqa: SLF001  # leading-underscore: PyTorch API
                 self.up_projection.bias,
@@ -126,8 +118,9 @@ class GPTSoVITSDecoderLayer(nn.Module):
                 self.up_projection.weight.t(),
                 use_gelu=False,
             )
-        update = self.down_projection(activated)
-        return normalize(hidden_states, update, self.feed_forward_norm)
+        else:
+            activated = F.relu(self.up_projection(hidden_states))
+        return self.feed_forward_norm(hidden_states + self.down_projection(activated))
 
 
 class GPTSoVITSTextToSemanticModel(nn.Module):
@@ -136,7 +129,8 @@ class GPTSoVITSTextToSemanticModel(nn.Module):
     def __init__(self, config: GPTSoVITSConfig) -> None:
         super().__init__()
         self.config = config
-        self.decode_norm: ResidualNorm | None = None
+        # note (XXXXRT666): the runner turns this on where it captures the FP16 decode graphs
+        self.fuses_relu = False
         hidden_size = config.hidden_size
         self.text_embedding = nn.Embedding(config.phone_vocab_size, hidden_size)
         self.bert_projection = nn.Linear(config.bert_feature_size, hidden_size)
@@ -331,7 +325,7 @@ class GPTSoVITSTextToSemanticModel(nn.Module):
             keys = kv_pool.keys[layer_id][locations].transpose(1, 2)
             values = kv_pool.values[layer_id][locations].transpose(1, 2)
             attended = F.scaled_dot_product_attention(query[:, :, None], keys, values, valid)
-            hidden_states = layer.close_block(hidden_states, attended.reshape(rows, -1), self.decode_norm)
+            hidden_states = layer.close_block(hidden_states, attended.reshape(rows, -1), fuses_relu=self.fuses_relu)
         return self.compute_logits(hidden_states)
 
     def load_checkpoint(self, path: Path) -> None:

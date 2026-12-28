@@ -96,7 +96,7 @@ class Decoder:
         settings: Any = runner
         settings.PREFILL_ROW_CAPACITIES, settings.PREFILL_TOKEN_CAPACITIES = (1,), (384,)
         settings.sampler_graph_batch_sizes = lambda _: ROWS
-        self.runner = runner.TextToSemanticRunner(model, self.pool, cuda_graphs=True, torch_compile=False)
+        self.runner = runner.TextToSemanticRunner(model, self.pool, cuda_graphs=True)
         # note (XXXXRT666): slots lie scattered, as after a while of serving.
         order = torch.randperm(most * (CACHED_TOKENS + 1), device=device).to(torch.int32)
         self.pool.req_to_token[:most, : CACHED_TOKENS + 1] = order.view(most, -1)

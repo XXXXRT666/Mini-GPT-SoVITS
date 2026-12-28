@@ -55,8 +55,6 @@ class PipelineOptions:
     kv_cache_tokens: int | None = None
     max_sentence_tokens: int = 768
     cuda_graphs: bool = True
-    # note (XXXXRT666): off by default: on H100, torch.compile sped up top-p requests by 2-9% and default sampling by under 3%, for 4-6 s more startup.
-    torch_compile: bool = False
     reference_cache: bool = True
     vocoder_batch_size: int | None = None
     block_cache: BlockCacheMode = "auto"
@@ -145,7 +143,6 @@ class Pipeline:
             unsplit_context_length=options.unsplit_context_length,
             kv_cache_tokens=options.kv_cache_tokens,
             cuda_graphs=options.cuda_graphs,
-            torch_compile=options.torch_compile,
         )
         self.vocoder = Vocoder(
             checkpoint,

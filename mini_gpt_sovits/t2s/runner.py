@@ -50,12 +50,7 @@ REPETITION_PENALTY_ROW = 0
 TOP_P_ROW = 1
 TEMPERATURE_ROW = 2
 SAMPLING_KNOB_ROWS = 3
-# note (XXXXRT666): dynamic shapes still specialize a batch of one, so warming 1 and 2 covers every batch size
-SAMPLER_WARMUP_REQUEST_COUNTS = (1, 2)
-SAMPLER_WARMUP_TOP_K = 15
-# note (XXXXRT666): a compiled int argument of 1 specializes and recompiles, so the top-k pass keeps at least two values; each row still cuts at its own top_k
-MIN_TOP_K_WIDTH = 2
-# note (XXXXRT666): each captured sampler graph is warmed this many times on its capture stream first, which compiles the sampler for its batch size
+# note (XXXXRT666): each captured sampler graph is warmed this many times on its capture stream first, which compiles its Triton kernels
 SAMPLER_GRAPH_WARMUP_RUNS = 2
 # note (XXXXRT666): Independent WAV refills usually bring six rows, and document refills often exceed eight.
 PREFILL_ROW_CAPACITIES = (1, 2, 4, 6, 8, 12)
@@ -307,10 +302,6 @@ def sampler_graph_batch_sizes(max_rows: int) -> tuple[int, ...]:
     return (*batch_sizes, max_rows)
 
 
-def residual_layer_norm(residual: torch.Tensor, update: torch.Tensor, norm: torch.nn.LayerNorm) -> torch.Tensor:
-    return norm(residual + update)
-
-
 class TextToSemanticRunner:
     """Prefill composes phone and semantic embeddings; every step draws with the GPT-SoVITS sampler on the device.
 
@@ -323,7 +314,6 @@ class TextToSemanticRunner:
         kv_pool: KVPool,
         *,
         cuda_graphs: bool,
-        torch_compile: bool,
     ) -> None:
         self.model = model
         self.kv_pool = kv_pool
@@ -333,22 +323,7 @@ class TextToSemanticRunner:
         self.device = device
         is_cuda = device.type == "cuda" and current_platform.is_cuda()
         cuda_graphs = cuda_graphs and is_cuda
-        # note (XXXXRT666): Inductor emits Triton kernels on CUDA, so a Windows install without triton-windows runs eager.
-        torch_compile = torch_compile and is_cuda and current_platform.has_triton()
-        if cuda_graphs and current_platform.has_triton() and model.position_table.dtype == torch.float16:
-            # note (XXXXRT666): the fused prefill and decode graphs need this norm. Compiled, graph warmup compiles both post-norm sites with the same FP16 residual rounding as eager.
-            model.decode_norm = (
-                torch.compile(
-                    residual_layer_norm,
-                    dynamic=True,
-                    fullgraph=True,
-                    options={"emulate_precision_casts": True},
-                )
-                if torch_compile
-                else residual_layer_norm
-            )
-        else:
-            pass
+        model.fuses_relu = cuda_graphs and current_platform.has_triton() and model.position_table.dtype == torch.float16
         # note (XXXXRT666): one row past the request rows is scratch; padded rows of a captured sampler batch read and advance it
         self.scratch_pool_row = kv_pool.req_to_token.shape[0]
         model.allocate_request_state(self.scratch_pool_row)
@@ -376,9 +351,7 @@ class TextToSemanticRunner:
         self.general_decode_graphs: dict[int, torch.cuda.CUDAGraph] = {}
         self.prefill_graphs: dict[tuple[int, int], PrefillGraph] = {}
         self.fused_prefill = (
-            model.decode_norm is not None
-            and kv_pool.dtype == torch.float16
-            and supports_fused_attention(config, device)
+            model.fuses_relu and kv_pool.dtype == torch.float16 and supports_fused_attention(config, device)
         )
         uses_row_graphs = (
             self.fused_prefill
@@ -401,12 +374,6 @@ class TextToSemanticRunner:
         else:
             pass
         if self.sampler_graph_batch_sizes:
-            self.draw_distribution = pool_row_semantic_probabilities
-            self.sorted_draw_distribution = (
-                torch.compile(pool_row_sorted_semantic_probabilities, dynamic=True)
-                if torch_compile
-                else pool_row_sorted_semantic_probabilities
-            )
             self.capture_sampler_graphs(config.vocab_size, device)
             if uses_row_graphs:
                 self.row_graphs = RowGraphs(
@@ -417,16 +384,7 @@ class TextToSemanticRunner:
             else:
                 pass
         else:
-            # note (XXXXRT666): the eager distribution is about 25 small launches a step, which leaves the GPU waiting on the host
-            self.draw_distribution = (
-                torch.compile(pool_row_semantic_probabilities, dynamic=True)
-                if torch_compile
-                else pool_row_semantic_probabilities
-            )
-            if torch_compile:
-                self.warm_sampler(config.vocab_size, device)
-            else:
-                pass
+            pass
 
     def decodes_layers(self, rows: int) -> bool:
         return self.decode_layers is not None and rows <= MAX_DECODE_LAYER_ROWS
@@ -624,8 +582,7 @@ class TextToSemanticRunner:
             )
             update = decode_projection(activated, layer.down_projection, launch_pdl=use_pdl)
             if last:
-                assert model.decode_norm is not None
-                hidden = model.decode_norm(hidden, update, layer.feed_forward_norm)
+                hidden = layer.feed_forward_norm(hidden + update)
             else:
                 hidden, projected = normalized_projection(
                     hidden,
@@ -665,7 +622,7 @@ class TextToSemanticRunner:
     def draw_graph_rows(self, batch_size: int) -> None:
         """The captured draw: both the seeded and the unseeded draw for every row, picked per row by its seeded flag on the device."""
         pool_rows = self.graph_pool_rows[:batch_size]
-        probabilities, penalized_argmax = self.sorted_draw_distribution(
+        probabilities, penalized_argmax = pool_row_sorted_semantic_probabilities(
             self.graph_logits[:batch_size],
             pool_rows,
             self.seen_semantic_ids,
@@ -684,23 +641,6 @@ class TextToSemanticRunner:
         self.seen_semantic_ids.index_put_((pool_rows, next_token_ids), self.seen_marker)
         self.generated_counts.index_add_(0, pool_rows, self.row_increments[:batch_size])
         self.graph_next_token_ids[:batch_size].copy_(next_token_ids)
-
-    def warm_sampler(self, vocab_size: int, device: torch.device) -> None:
-        """Compile the sampler at startup: the distribution with and without top-p, each at batch 1 and a symbolic batch."""
-        with torch.no_grad():
-            for request_count in SAMPLER_WARMUP_REQUEST_COUNTS:
-                logits = torch.zeros((request_count, vocab_size), dtype=torch.float32, device=device)
-                pool_rows = torch.zeros(request_count, dtype=torch.int64, device=device)
-                for applies_top_p in (False, True):
-                    self.draw_distribution(
-                        logits,
-                        pool_rows,
-                        self.seen_semantic_ids,
-                        self.sampling_knobs,
-                        self.top_ks,
-                        max_top_k=SAMPLER_WARMUP_TOP_K,
-                        applies_top_p=applies_top_p,
-                    )
 
     @torch.no_grad()
     def prefill(self, rows: list[PrefillRow]) -> torch.Tensor:
@@ -900,13 +840,13 @@ class TextToSemanticRunner:
             return self.graph_next_token_ids[:request_count].clone()
         else:
             pass
-        probabilities, penalized_argmax = self.draw_distribution(
+        probabilities, penalized_argmax = pool_row_semantic_probabilities(
             logits[:request_count],
             pool_rows,
             self.seen_semantic_ids,
             self.sampling_knobs,
             self.top_ks,
-            max_top_k=max(MIN_TOP_K_WIDTH, *(state.top_k for state in states)),
+            max_top_k=max(state.top_k for state in states),
             applies_top_p=any(state.top_p < 1.0 for state in states),
         )
         seeded_rows = [state.seed is not None for state in states]

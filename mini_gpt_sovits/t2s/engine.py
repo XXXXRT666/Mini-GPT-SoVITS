@@ -89,7 +89,6 @@ class TextToSemanticEngine:
         unsplit_context_length: int,
         kv_cache_tokens: int | None,
         cuda_graphs: bool,
-        torch_compile: bool,
     ) -> None:
         config: GPTSoVITSConfig = model.config
         device = model.position_table.device
@@ -123,12 +122,7 @@ class TextToSemanticEngine:
                 dtype=dtype,
                 device=device,
             )
-            self.runner = TextToSemanticRunner(
-                model,
-                self.kv_pool,
-                cuda_graphs=cuda_graphs,
-                torch_compile=torch_compile,
-            )
+            self.runner = TextToSemanticRunner(model, self.kv_pool, cuda_graphs=cuda_graphs)
             if self.stream is not None:
                 self.stream.synchronize()
             else:
