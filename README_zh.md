@@ -2,11 +2,11 @@
 
 [English](README.md) | 简体中文
 
-Mini-GPT-SoVITS 是一个轻量、高性能的 [GPT-SoVITS](https://github.com/bilibili/GPT-SoVITS) 推理服务，支持 Linux 和 Windows 上的 NVIDIA GPU 以及 Apple Silicon Mac。在 NVIDIA GPU 上使用 PyTorch 和自行编写的 CUDA 核；在 macOS 上是基于 [MLX](https://github.com/ml-explore/mlx) 的 C++ 程序，运行时不依赖 Python。
+Mini-GPT-SoVITS 是一个轻量、高性能的 [GPT-SoVITS](https://github.com/bilibili/GPT-SoVITS) 推理服务，支持 Linux 和 Windows 上的 NVIDIA GPU 以及 Apple Silicon Mac。在 NVIDIA GPU 上使用 PyTorch 和自行编写的 CUDA Kernel；在 macOS 上是基于 [MLX](https://github.com/ml-explore/mlx) 的 C++ 程序，运行时不依赖 Python。
 
 在单张 H200 上，128 并发时每秒可生成 **295–1,377 秒**音频（因模型而异），单句的 TTFT 为 **18–33 ms**。合成一万字的中文长文（约 29 分钟音频）仅需 **0.9–5.8 秒**，RTF 为 **0.0005–0.0033**；在 RTX 4060 Ti 上需要 **6–43 秒**。详见[性能测试](#性能测试)。
 
-本项目移植自 [SGLang-Omni](https://github.com/sgl-project/sglang-omni) 中的 GPT-SoVITS 支持，并移除了对 SGLang 的依赖：PyTorch 模型与推理引擎来自 [#5263](https://github.com/sgl-project/sglang-omni/pull/5263)，NVIDIA 平台上的计算重叠与批处理来自 [#5409](https://github.com/sgl-project/sglang-omni/pull/5409)，MLX 运行时来自 [#5343](https://github.com/sgl-project/sglang-omni/pull/5343)。
+本项目移植自 [SGLang-Omni](https://github.com/sgl-project/sglang-omni) 中的 [GPT-SoVITS 支持](https://sgl-project.github.io/sglang-omni/cookbook/gpt_sovits.html)，并移除了对 SGLang 的依赖。
 
 支持的模型如下，权重均已转换为 safetensors 格式：
 
@@ -31,20 +31,14 @@ Hugging Face 与 ModelScope 上的文件完全相同；加上 `--hub modelscope`
 uv pip install -e .
 ```
 
-uv 将安装 PyTorch 的 CUDA 13.2 版本，要求 NVIDIA 驱动支持 CUDA 13.0 及以上版本。使用 pip 安装时，需指定 PyTorch 的软件源：
-
-```bash
-pip install -e . --extra-index-url https://download.pytorch.org/whl/cu132
-```
-
-安装时还会从本仓库的 Release 下载编译好的 CUDA 核（1.3 MB）。
+uv 将安装 PyTorch 的 CUDA 13.2 版本，要求 NVIDIA 驱动支持 CUDA 13.0 及以上版本。安装时还会从本仓库的 Release 下载编译好的 CUDA Kernel（1.3 MB）。
 
 `jieba_fast` 与 `opencc` 需从源码编译，因此在 Windows 上需预先安装 Microsoft C++ Build Tools 和 CMake。
 
-在 Linux 上使用 SM80 或 SM90 GPU 时，可安装 `fa3` 扩展，为 BERT 启用 FlashAttention-3；停用 CUDA 核时，V5 的 flow 模型也会使用它。该扩展从同一软件源安装 PyTorch 发布的 flash-attn-3 wheel：
+在 Linux 上使用 SM8x 和 SM90 GPU 时，可安装 `fa3` 扩展，为 BERT 启用 FlashAttention-3；停用 CUDA Kernel 时，V5 的 flow 模型也会使用它。该扩展使用 PyTorch 的 flash-attn-3 wheel：
 
 ```bash
-uv pip install -e .[fa3]
+uv pip install -e ".[fa3]"
 ```
 
 ### macOS（Apple Silicon）
@@ -53,10 +47,10 @@ uv pip install -e .[fa3]
 
 ```bash
 ./native/build.sh
-pip install -e .
+uv pip install -e .
 ```
 
-`native/build.sh` 首先编译固定版本的 MLX 并应用 `native/scripts/mlx-patches` 中的补丁，然后将 `gpt_sovits_server` 与中文词典编译至 `native/out`。首次编译需要数分钟。在 macOS 上，`pip install` 仅安装用于下载模型的 Hugging Face 与 ModelScope 客户端。
+`native/build.sh` 首先编译固定版本的 MLX 并应用 `native/scripts/mlx-patches` 中的补丁，然后将 `gpt_sovits_server` 与中文词典编译至 `native/out`。首次编译需要数分钟。在 macOS 上，`uv pip install` 仅安装用于下载模型的 Hugging Face 与 ModelScope 客户端。
 
 ## 启动服务
 
@@ -91,7 +85,7 @@ mini-gpt-sovits convert --gpt GPT_weights_v2ProPlus/my-voice-e15.ckpt --sovits S
 mini-gpt-sovits --model my-voice
 ```
 
-`convert` 读取原版 GPT-SoVITS 训练生成的文件：文本到语义模型的 `.ckpt`、SoVITS 的 `.pth`，或二者同时提供；未提供的部分使用官方发布的模型。微调得到的 `.pth` 中记录了模型版本（v2Pro、v2ProPlus、v5dev 或 v5turbo）；官方发布的文件或较早版本的文件需通过 `--version` 指定版本。V5 的 LoRA 微调权重会合并到官方发布的 V5 权重中。其余组件（BERT、HuBERT、G2PW、前端数据表、说话人验证模型及 V5 声码器）从官方发布的模型硬链接或复制，因此转换得到的目录是完整的，可在所有平台上直接加载。以复制方式生成的目录约占 1.7 GB；与下载缓存位于同一磁盘时，占用空间仅略大于转换后的权重。读取文件时不会执行其中的 pickle 代码，与官方模型结构不一致的文件将被拒绝。转换在 CPU 上完成；在 macOS 上需先通过 `pip install -e .[convert]` 安装 PyTorch。
+`convert` 读取原版 GPT-SoVITS 训练生成的文件：文本到语义模型的 `.ckpt`、SoVITS 的 `.pth`，或二者同时提供；未提供的部分使用官方发布的模型。微调得到的 `.pth` 中记录了模型版本（v2Pro、v2ProPlus、v5dev 或 v5turbo）；官方发布的文件或较早版本的文件需通过 `--version` 指定版本。V5 的 LoRA 微调权重会合并到官方发布的 V5 权重中。其余组件（BERT、HuBERT、G2PW、前端数据表、说话人验证模型及 V5 声码器）从官方发布的模型硬链接或复制，因此转换得到的目录是完整的，可在所有平台上直接加载。以复制方式生成的目录约占 1.7 GB；与下载缓存位于同一磁盘时，占用空间仅略大于转换后的权重。读取文件时不会执行其中的 pickle 代码，与官方模型结构不一致的文件将被拒绝。转换在 CPU 上完成；在 macOS 上需先通过 `uv pip install -e ".[convert]"` 安装 PyTorch。
 
 ## 性能测试
 
@@ -258,5 +252,5 @@ H200 两行和 RTX 4090 未命中行使用 [HuBERT 六张图版本](https://gith
 
 - `--max-rows` 设置同时解码的句子数，默认 32。这些句子共用一块 KV 缓存，放不下的句子会排队。每个 token 占 48 KB，32 行共 2.3 GiB，行数更多时最多 6 GiB，显存不足时会自动减小。也可以用 `--kv-cache-tokens` 直接指定缓存能放多少个 token。
 - 若 Triton 编译失败，可设置 `MINI_GPT_SOVITS_DISABLE_TRITON=1` 改用纯 PyTorch 实现，但速度会下降数倍。
-- 在 RTX 30、40、50 系以及 A100、H100、H200 上，T2S 模型的大部分计算以及所有 SoVITS 模型使用 `mini_gpt_sovits/cuda_kernels` 中的 CUDA 核。这些核基于 [CUTLASS](https://github.com/NVIDIA/cutlass) 编写。安装时会下载编译好的核；如果下载失败，或者修改过 `.cu` 文件，服务会在用到时用 PyTorch 自带的编译器编译缺少的核，需先下载 44 MB 的头文件，编译在 8 个 CPU 核上约需 10–20 秒。如果想在安装时编译，请先装好 PyTorch 和 setuptools，再加上 `--no-build-isolation`。若编译或加载失败，可设置 `MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS=1` 改用 Triton 实现，其他显卡默认使用该实现。`python packaging/compile_kernels.py` 可提前编译所有显卡的核。`python packaging/tune_kernels.py` 可在当前显卡上测量两种实现的耗时。
-- 通过 `pip install -e .[test]` 安装测试依赖后运行 `pytest`，即可执行 CPU 单元测试；在 macOS 上仅执行启动器相关测试。
+- 在 RTX 30、40、50 系以及 A100、H100、H200 上，T2S 模型的大部分计算以及所有 SoVITS 模型使用 `mini_gpt_sovits/cuda_kernels` 中的 CUDA Kernel。这些 Kernel 基于 [CUTLASS](https://github.com/NVIDIA/cutlass) 编写。安装时会下载编译好的 Kernel；如果下载失败，或者修改过 `.cu` 文件，服务会在用到时用 PyTorch 自带的编译器编译缺少的 Kernel，需先下载 44 MB 的头文件，编译在 8 个 CPU 核上约需 10–20 秒。如果想在安装时编译，请先装好 PyTorch 和 setuptools，再加上 `--no-build-isolation`。若编译或加载失败，可设置 `MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS=1` 改用 Triton 实现，其他显卡默认使用该实现。`python packaging/compile_kernels.py` 可提前编译所有显卡的 Kernel。`python packaging/tune_kernels.py` 可在当前显卡上测量两种实现的耗时。
+- 通过 `uv pip install -e ".[test]"` 安装测试依赖后运行 `pytest`，即可执行 CPU 单元测试；在 macOS 上仅执行启动器相关测试。

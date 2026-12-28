@@ -6,7 +6,7 @@ Mini-GPT-SoVITS is a lightweight, high-performance inference server for [GPT-SoV
 
 On a single H200, it generates **295–1,377 seconds of audio per second** at 128 concurrent requests, depending on the model, and the first audio of a single sentence arrives in **18–33 ms**. Synthesizing a 10,000-character Chinese document (about 29 minutes of audio) takes only **0.9–5.8 s**, an RTF of **0.0005–0.0033**; on an RTX 4060 Ti it takes **6–43 s**. See [Benchmark](#benchmark).
 
-The project is ported from the GPT-SoVITS support in [SGLang-Omni](https://github.com/sgl-project/sglang-omni), with the SGLang dependency removed: the PyTorch model and engine come from [#5263](https://github.com/sgl-project/sglang-omni/pull/5263), the NVIDIA compute overlap and batching from [#5409](https://github.com/sgl-project/sglang-omni/pull/5409), and the MLX runtime from [#5343](https://github.com/sgl-project/sglang-omni/pull/5343).
+The project is ported from the [GPT-SoVITS support](https://sgl-project.github.io/sglang-omni/cookbook/gpt_sovits.html) in [SGLang-Omni](https://github.com/sgl-project/sglang-omni), with the SGLang dependency removed.
 
 Supported models, with weights converted to safetensors:
 
@@ -31,20 +31,14 @@ First install the FFmpeg shared libraries with `apt install ffmpeg` or `conda in
 uv pip install -e .
 ```
 
-uv installs the CUDA 13.2 build of PyTorch, which requires an NVIDIA driver that supports CUDA 13.0 or later. When installing with pip, specify the PyTorch package index:
-
-```bash
-pip install -e . --extra-index-url https://download.pytorch.org/whl/cu132
-```
-
-The installation also downloads the compiled CUDA kernels (1.3 MB) from this repository's releases.
+uv installs the CUDA 13.2 build of PyTorch, which requires an NVIDIA driver that supports CUDA 13.0 or later. The installation also downloads the compiled CUDA kernels (1.3 MB) from this repository's releases.
 
 `jieba_fast` and `opencc` are compiled from source, so Windows requires the Microsoft C++ Build Tools and CMake.
 
-On Linux with an SM80 or SM90 GPU, the `fa3` extra enables FlashAttention-3 for BERT, and for the V5 flow model when the CUDA kernels are disabled. It installs the flash-attn-3 wheel published by PyTorch from the same index:
+On Linux with SM8x and SM90 GPUs, the `fa3` extra enables FlashAttention-3 for BERT, and for the V5 flow model when the CUDA kernels are disabled. It uses PyTorch's flash-attn-3 wheel:
 
 ```bash
-uv pip install -e .[fa3]
+uv pip install -e ".[fa3]"
 ```
 
 ### macOS (Apple Silicon)
@@ -53,10 +47,10 @@ First install Xcode with the Metal compiler (`xcodebuild -downloadComponent Meta
 
 ```bash
 ./native/build.sh
-pip install -e .
+uv pip install -e .
 ```
 
-`native/build.sh` first builds a pinned version of MLX with the patches in `native/scripts/mlx-patches` applied, then builds `gpt_sovits_server` and the Chinese dictionaries into `native/out`. The first build takes several minutes. On macOS, `pip install` installs only the Hugging Face and ModelScope clients used to download models.
+`native/build.sh` first builds a pinned version of MLX with the patches in `native/scripts/mlx-patches` applied, then builds `gpt_sovits_server` and the Chinese dictionaries into `native/out`. The first build takes several minutes. On macOS, `uv pip install` installs only the Hugging Face and ModelScope clients used to download models.
 
 ## Serve
 
@@ -91,7 +85,7 @@ mini-gpt-sovits convert --gpt GPT_weights_v2ProPlus/my-voice-e15.ckpt --sovits S
 mini-gpt-sovits --model my-voice
 ```
 
-`convert` reads the files produced by the original GPT-SoVITS training: a text-to-semantic `.ckpt`, a SoVITS `.pth`, or both; a component that is not provided is taken from the released model. A fine-tuned `.pth` records its version (v2Pro, v2ProPlus, v5dev or v5turbo); for a released or older file, specify it with `--version`. V5 LoRA fine-tunes are merged into the released V5 weights. The remaining components (BERT, HuBERT, G2PW, the frontend tables, the speaker verification model and the V5 vocoder) are hard-linked or copied from the released model, so the converted directory is complete and loads directly on every platform. A copied directory takes about 1.7 GB; on the same disk as the download cache, it takes little more than the converted weights. Files are read without executing pickled code, and files whose architecture differs from the released model are rejected. Conversion runs on the CPU; on macOS, first install PyTorch with `pip install -e .[convert]`.
+`convert` reads the files produced by the original GPT-SoVITS training: a text-to-semantic `.ckpt`, a SoVITS `.pth`, or both; a component that is not provided is taken from the released model. A fine-tuned `.pth` records its version (v2Pro, v2ProPlus, v5dev or v5turbo); for a released or older file, specify it with `--version`. V5 LoRA fine-tunes are merged into the released V5 weights. The remaining components (BERT, HuBERT, G2PW, the frontend tables, the speaker verification model and the V5 vocoder) are hard-linked or copied from the released model, so the converted directory is complete and loads directly on every platform. A copied directory takes about 1.7 GB; on the same disk as the download cache, it takes little more than the converted weights. Files are read without executing pickled code, and files whose architecture differs from the released model are rejected. Conversion runs on the CPU; on macOS, first install PyTorch with `uv pip install -e ".[convert]"`.
 
 ## Benchmark
 
@@ -259,4 +253,4 @@ Both H200 rows and the RTX 4090 miss row used the [six-graph HuBERT implementati
 - `--max-rows` sets how many sentences decode at once, 32 by default. They share one KV cache, and sentences that do not fit wait. A token takes 48 KB: the cache is 2.3 GiB for 32 rows and at most 6 GiB for more, less when the GPU is short of memory. `--kv-cache-tokens` sets its size directly.
 - If Triton fails to compile, set `MINI_GPT_SOVITS_DISABLE_TRITON=1` to use the pure PyTorch implementation, which is several times slower.
 - On GeForce RTX 30, 40 and 50 series, A100, H100 and H200 GPUs, most of the text-to-semantic model and all SoVITS models run on the CUDA kernels in `mini_gpt_sovits/cuda_kernels`. They are written with [CUTLASS](https://github.com/NVIDIA/cutlass). The installation downloads them compiled. If that fails, or if you change a `.cu` file, the server compiles the missing kernels when it needs them, with the compiler that comes with PyTorch; this takes 10–20 s on 8 CPU cores after a 44 MB download. To compile them during the installation instead, install PyTorch and setuptools first and add `--no-build-isolation`. If they fail to compile or load, set `MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS=1` to use the Triton path, as every other GPU does. `python packaging/compile_kernels.py` compiles them for every GPU ahead of time. `python packaging/tune_kernels.py` times both paths on your GPU.
-- After `pip install -e .[test]`, `pytest` runs the CPU unit tests; on macOS it runs only the launcher tests.
+- After `uv pip install -e ".[test]"`, `pytest` runs the CPU unit tests; on macOS it runs only the launcher tests.
