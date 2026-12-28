@@ -238,6 +238,22 @@ End to end:
 
 </details>
 
+### SeedTTS Chinese streaming with V2 Pro
+
+Each cell shows **throughput (seconds of audio per second) / median time to first audio (ms)** from the same streaming requests. The client ran on the same host as the server and kept 1 to 64 [SeedTTS Chinese](https://huggingface.co/datasets/zhaochenyang20/seed-tts-eval/tree/main/zh) requests in flight. Each server used one GPU and the default 32 rows.
+
+| GPU | CPU | Reference cache | C1 | C8 | C16 | C32 | C64 |
+|:---|:---|:---|---:|---:|---:|---:|---:|
+| H200 | Xeon Platinum 8480C | Hit | 151.9× / 37 | 649.3× / 69 | 929.2× / 97 | 1,178.2× / 154 | 1,304.3× / 267 |
+| H200 | Xeon Platinum 8480C | Miss | 90.1× / 55.3 | 211.1× / 179.8 | 353.4× / 238.3 | 331.3× / 515.4 | 345.8× / 951.2 |
+| RTX 4090 | Ryzen 9 9900X | Hit | 100.1× / 57 | 436.3× / 104 | 589.9× / 155 | 712.6× / 256 | 736.0× / 495 |
+| RTX 4090 | Ryzen 9 9900X | Miss | 84.7× / 64.8 | 281.6× / 150.0 | 354.4× / 237.4 | 390.9× / 427.5 | 398.8× / 830.0 |
+
+- **Hit** — All requests reused one 5.616 s reference (16 kHz) and its transcript. At each concurrency, we counted requests completed during the 25 s after a 5 s warmup, cycling through 2,020 shuffled sentences.
+- **Miss** — Each request used a different 24 kHz reference and transcript. Each of two fresh server runs used 24 warmup requests, then 72, 128, 160, 192 and 288 requests at the five concurrency levels. We pooled latencies and divided total audio duration by total elapsed time, including the last responses.
+
+Both H200 rows and the RTX 4090 miss row used the [six-graph HuBERT implementation](https://github.com/XXXXRT666/Mini-GPT-SoVITS/tree/38cda5194dac1d26564ef0682e96c250892073a8). The RTX 4090 hit row comes from a run with the [earlier implementation](https://github.com/XXXXRT666/Mini-GPT-SoVITS/tree/f2c8d78e73ca08b7555a88ec9bf266a1e2f702e7). Different inputs and timing windows also contribute to the gap between hits and misses.
+
 ## Notes
 
 - `--torch-compile` compiles the decoder's final LayerNorm and the top-p sampler with torch.compile. The gain is small and startup takes 4–6 s longer, so it is disabled by default.
