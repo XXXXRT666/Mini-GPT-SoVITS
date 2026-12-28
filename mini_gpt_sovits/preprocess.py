@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 
 import torch
 
-from mini_gpt_sovits.config import DEFAULT_GUIDANCE_RATES
+from mini_gpt_sovits.config import DEFAULT_GUIDANCE_RATES, MAX_FRONTEND_REQUESTS
 from mini_gpt_sovits.encoders.bert import ChineseBertEncoder
 from mini_gpt_sovits.encoders.bert_graph import host_int64_tensor
 from mini_gpt_sovits.encoders.reference import (
@@ -20,7 +20,6 @@ from mini_gpt_sovits.encoders.reference import (
     ReferenceEncoder,
     ReferenceFeatures,
     copy_reference_features,
-    encode_reference_audio,
 )
 from mini_gpt_sovits.frontend.text_frontend import (
     FrontendLanguage,
@@ -271,6 +270,7 @@ class EncodedTexts:
     targets: list[FrontendResult]
     features: torch.Tensor
     prompt: PromptFeatures | None = None
+    reference: ReferenceFeatures | None = None
 
 
 class GPTSoVITSPreprocessor:
@@ -328,16 +328,40 @@ class GPTSoVITSPreprocessor:
             # note (XXXXRT666): the preprocessor only concatenates the cached features into new tensors, so a hit needs no copy
             return self.prompt_cache.get_or_compute(prompt_text, compute)
 
-    def reference_features(self, reference_audio: ReferenceAudio) -> ReferenceFeatures:
+    def reference_features(self, source: str) -> ReferenceFeatures:
+        audio = ReferenceAudio(source=source, audio_bytes=decode_audio_data_uri(source))
+
+        def compute() -> ReferenceFeatures:
+            return self.reference_encoder.encode(*audio.load())
+
         if self.reference_cache is None:
-            return encode_reference_audio(self.reference_encoder, reference_audio)
-        else:
-            return copy_reference_features(
-                self.reference_cache.get_or_compute(
-                    reference_audio.cache_key(),
-                    lambda: encode_reference_audio(self.reference_encoder, reference_audio),
-                )
-            )
+            return compute()
+        return copy_reference_features(self.reference_cache.get_or_compute(audio.cache_key(), compute))
+
+    def encode_waiting_references(self, sources: list[str]) -> dict[str, ReferenceFeatures]:
+        """Batch only full queues of new voices. Small queues reach the decoder sooner one clip at a time."""
+        if (
+            len(sources) != MAX_FRONTEND_REQUESTS
+            or len(set(sources)) != len(sources)
+            or not self.reference_encoder.hubert_graphs
+        ):
+            return {}
+        cache = self.reference_cache
+        clips = []
+        keys = []
+        for source in sources:
+            audio = ReferenceAudio(source=source, audio_bytes=decode_audio_data_uri(source))
+            if cache is not None:
+                key = audio.cache_key()
+                if key in keys or cache.cache.get(key) is not None:
+                    return {}
+                keys.append(key)
+            clips.append(audio)
+        features = self.reference_encoder.encode_batch([audio.load() for audio in clips])
+        if cache is not None:
+            for key, value in zip(keys, features, strict=True):
+                cache.cache.put(key, value)
+        return dict(zip(sources, features, strict=True))
 
     def target_texts(self, request: GPTSoVITSRequest) -> list[str]:
         texts = split_sentences(request.text) if request.split_sentences else [request.text]
@@ -390,6 +414,7 @@ class GPTSoVITSPreprocessor:
             try:
                 prompts = self.encode_waiting_prompts([requests[i].prompt_text for i in group])
                 together = self.encode_texts([text for texts in group.values() for text in texts], language)
+                references = self.encode_waiting_references([requests[i].reference_audio_source for i in group])
             except Exception:
                 logger.exception("Encoding %d requests together failed; encoding them one by one", len(group))
                 continue
@@ -401,6 +426,7 @@ class GPTSoVITSPreprocessor:
                     targets,
                     together.features[:, first_phone : first_phone + phones],
                     prompts.get(requests[index].prompt_text),
+                    references.get(requests[index].reference_audio_source),
                 )
                 first_target += len(texts)
                 first_phone += phones
@@ -478,12 +504,10 @@ class GPTSoVITSPreprocessor:
         try:
             prompt = self.prompt_features(request.prompt_text, encoded.prompt if encoded is not None else None)
             texts = self.target_texts(request) if encoded is None else []
-            reference = self.reference_features(
-                ReferenceAudio(
-                    source=request.reference_audio_source,
-                    audio_bytes=decode_audio_data_uri(request.reference_audio_source),
-                )
-            )
+            if encoded is not None and encoded.reference is not None:
+                reference = copy_reference_features(encoded.reference)
+            else:
+                reference = self.reference_features(request.reference_audio_source)
             stream_first = stream_first and len(texts) > SMALL_DOCUMENT_SENTENCES
             if encoded is None:
                 encoded = self.encode_texts(texts[:1] if stream_first else texts, request.language)

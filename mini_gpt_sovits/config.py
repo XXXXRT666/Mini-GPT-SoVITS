@@ -7,6 +7,8 @@ from mini_gpt_sovits.sovits.config import SoVITSVersion
 
 
 MAX_REQUEST_CHARACTERS = 30_000
+# The frontend drains at most this many requests. A full batch of new voices shares one HuBERT graph.
+MAX_FRONTEND_REQUESTS = 8
 DEFAULT_FLOW_STEPS: dict[SoVITSVersion, int] = {"v5dev": 32, "v5turbo": 4}
 DEFAULT_GUIDANCE_RATES: dict[SoVITSVersion, float] = {"v5dev": 1.3, "v5turbo": 0.0}
 DEFAULT_BLOCK_CACHE_THRESHOLD = 0.02

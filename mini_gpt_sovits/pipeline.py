@@ -17,6 +17,7 @@ from operator import attrgetter
 import torch
 
 from mini_gpt_sovits.checkpoint import resolve_checkpoint
+from mini_gpt_sovits.config import MAX_FRONTEND_REQUESTS
 from mini_gpt_sovits.encoders.bert import ChineseBertEncoder
 from mini_gpt_sovits.encoders.bert_graph import capture_bert_graphs
 from mini_gpt_sovits.encoders.reference import ReferenceEncoder
@@ -62,10 +63,6 @@ class PipelineOptions:
     block_cache_threshold: float | None = None
     block_cache_warmup_steps: int | None = None
     block_cache_downsample: int = 4
-
-
-# note (XXXXRT666): requests that wait together share one pass through each BERT model.
-MAX_FRONTEND_REQUESTS = 8
 
 
 @dataclass(eq=False)
