@@ -20,7 +20,7 @@ ffmpeg -loglevel error -i "$work/data/zh/prompt-wavs/00118280-00000245.wav" \
 
 ## Run and report
 
-The example assumes the server is installed in `.venv`. Use a physical index or UUID from `nvidia-smi`. Preload the weights before timing startup. Leave the CUDA, Triton and variable-length attention disable flags unset. The published H200 run used a preliminary WAV and PCM request per model to check the installation and populate the compilation caches.
+The example assumes the server is installed in `.venv`. Use a physical index or UUID from `nvidia-smi`. Preload the weights before timing startup. Leave the CUDA, Triton and variable-length attention disable flags unset. The published runs used a preliminary WAV and PCM request per model to check the installation and populate the compilation caches.
 
 ```bash
 gpu=0
@@ -52,6 +52,18 @@ C is the number of concurrent HTTP requests. Each worker waits for the entire re
 - **Single-request streaming** (`long`). Use the fixed clip, seed 11 and `--max-rows 128` with `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`. Warm up with the short and 1k inputs. Measure the short sentence 8 times and the synthetic 1,000- and 10,000-character Chinese texts 3 and 2 times. Report median TTFT and completion time. The 10k RTF is the sum of completion times divided by the sum of audio durations.
 - **Resources**. Use the default 32-row WAV run. Startup is measured from process launch to the first successful `/health` poll. Peak GPU memory is the maximum device-wide `nvidia-smi` reading sampled every 100 ms from startup through shutdown.
 
-## H200 run
+## Published runs
 
-The README figures use Mini [e049eab](https://github.com/XXXXRT666/Mini-GPT-SoVITS/tree/e049eaba7e64be0f4ad69b00030c8c9ded3ce5d3) on a shared Xeon Platinum 8480C host with four 700 W H200s, one model per GPU. Each model used a separate server and client with 10 and 2 CPU cores respectively, on the GPU's NUMA node. The server used 8 PyTorch threads, Python 3.15.3, PyTorch 2.16.0+cu132, Triton 3.9.0, Transformers 5.27.1 and driver 595.71.05. The client used Python 3.12.3. During the V2 fixed-reference runs, PyTorch reported that its JIT disk cache directory was unavailable. The startup times include that condition. We created the directories before the new-reference and long-text runs. These are timing measurements. They do not measure voice similarity or speech recognition accuracy.
+We ran one model per GPU at a time, with the server and load generator on the same host. All measurements used the default inference kernels, 8 PyTorch threads, Python 3.15.3, PyTorch 2.16.0+cu132, Triton 3.9.0 and Transformers 5.27.1. The client used Python 3.12.3 and aiohttp 3.14.5. The client ran on two logical CPUs separate from the server. We assigned the server 14 logical CPUs on the Ryzen 7 5700X and 10 on the other hosts.
+
+| GPU | Host CPU | Power limit | Driver |
+|:---|:---|---:|:---|
+| H200 | Xeon Platinum 8480C | 700 W | 595.71.05 |
+| RTX 5090 | Ryzen 9 9950X3D | 575 W | 620.73.04 |
+| RTX 4090 | Ryzen 9 9900X | 450 W | 595.99.02 |
+| RTX 5060 Ti 16 GB | Ryzen 9 7950X | 180 W | 595.112.13 |
+| RTX 4060 Ti 16 GB | Ryzen 7 5700X | 165 W | 620.73.04 |
+
+The H200 tests ran on [e049eab](https://github.com/XXXXRT666/Mini-GPT-SoVITS/tree/e049eaba7e64be0f4ad69b00030c8c9ded3ce5d3) with four GPUs on a shared host, one per model. Each server and client used the GPU's NUMA node. For the V2 fixed-reference runs, PyTorch reported that its JIT disk cache directory was unavailable. The startup times include that condition. We created the directories before the new-reference and long-text runs.
+
+The GeForce tests ran on [a57b94b](https://github.com/XXXXRT666/Mini-GPT-SoVITS/tree/a57b94bacd408010850eb36527e73db95bbbbbc5), which added these scripts and documentation without changing the inference code. Each card ran all four models in sequence. CPU and driver differences can affect results, especially for new references. These tests measure performance only. They do not assess voice similarity or speech recognition accuracy.
