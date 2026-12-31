@@ -9,6 +9,10 @@ using ::cuda::std::int16_t, ::cuda::std::int32_t, ::cuda::std::int64_t,
 #include <cute/arch/copy_sm75.hpp>
 #include <cute/arch/copy_sm80.hpp>
 #include <cute/arch/mma_sm80.hpp>
+#if __CUDA_ARCH__ >= 890
+#include <cute/arch/mma_sm89.hpp>
+#include <cutlass/float8.h> // for the conversion to E4M3
+#endif
 #include <cutlass/array.h> // which cutlass/arch/barrier.h needs before it
 #include <cutlass/half.h>
 #if __CUDA_ARCH__ == 900 // for wgmma.cu

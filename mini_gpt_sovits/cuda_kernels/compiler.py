@@ -23,7 +23,15 @@ from pathlib import Path
 lazy import torch
 
 from mini_gpt_sovits.cuda_kernels import nvrtc
-from mini_gpt_sovits.cuda_kernels.launcher import CUBINS, KERNELS, TARGETS, Target, cubin_path, module_source
+from mini_gpt_sovits.cuda_kernels.launcher import (
+    CUBINS,
+    KERNELS,
+    TARGETS,
+    Target,
+    cubin_path,
+    find_target,
+    module_source,
+)
 
 
 VARIANTS = KERNELS / "kernels.json"
@@ -213,8 +221,9 @@ def compile_file(wanted: Variant) -> None:
 
 def provide_for_machine() -> None:
     """All listed variants for the GPUs of this machine. Without any, such as when a package is built for others, for every GPU that has kernels."""
-    majors = {torch.cuda.get_device_capability(index)[0] for index in range(torch.cuda.device_count())}
-    architectures = {target.architecture for major, target in TARGETS.items() if not majors or major in majors}
+    capabilities = [torch.cuda.get_device_capability(index) for index in range(torch.cuda.device_count())]
+    targets = map(find_target, capabilities) if capabilities else TARGETS.values()
+    architectures = {target.architecture for target in targets if target is not None}
     provide([variant for variant in listed_variants() if variant.target in architectures])
 
 

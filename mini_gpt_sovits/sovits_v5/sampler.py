@@ -14,15 +14,24 @@ from typing import ClassVar
 import torch
 import torch.nn.functional as F
 
-from mini_gpt_sovits.cuda_kernels.launcher import Kernel, kernel_target, pack_fragments, processor_count
+from mini_gpt_sovits.cuda_kernels.launcher import (
+    Kernel,
+    kernel_target,
+    pack_fp8_fragments,
+    pack_fragments,
+    processor_count,
+)
 from mini_gpt_sovits.sovits.synthesizer import sample_noise
 from mini_gpt_sovits.sovits_v5.block_cache import BlockCacheConfig
 from mini_gpt_sovits.sovits_v5.dit import (
     BLOCK_COUNT,
+    FP8_DTYPE,
+    FP8_MAX,
     HEAD_CHANNELS,
     HIDDEN_CHANNELS,
     TEXT_CHANNELS,
     DiffusionTransformer,
+    SelfAttention,
     compute_rotary_phases,
 )
 from mini_gpt_sovits.sovits_v5.dit_embeddings import (
@@ -64,6 +73,9 @@ ROW_FIELDS = 6
 NEAR_FRAMES = POSITION_KERNEL_SIZE - 1
 TEXT_REACH = CONVNEXT_KERNEL_SIZE // 2
 PLAIN, GELU, GATED, ROTARY, ADDED = range(5)
+# note (XXXXRT666): without wgmma dit.cu sums the products of this many inputs in FP16, and the attention inputs stay below the bound (118 at most, see dit.py).
+FP16_SUMMED_INPUTS = 128
+FP8_INPUT_BOUND = 128
 # note (XXXXRT666): most of them are the largest number of tiles whose blocks have an SM each on a GPU with 132.
 CAPACITIES = (5, 8, 11, 16, 22, 33, 44, 66, 88, 132, 176)
 # note (XXXXRT666): the SMs of an H200, for which the limits of the layouts below are written.
@@ -97,7 +109,7 @@ class Layout:
 
 @dataclass(frozen=True)
 class WarpLayout:
-    """The same without wgmma: channels and tiles a block, how many warps divide the channels, how many times 16 tokens each of them has, the slots of the input and how many units of 16 inputs the weights are ahead."""
+    """The same without wgmma: channels and tiles a block, how many warps divide the channels, how many times 16 tokens each of them has, the slots of the input and how many units of 16 inputs, or 32 with FP8, the weights are ahead."""
 
     outputs: int
     groups: int
@@ -160,7 +172,13 @@ QUERY_KEY_VALUE = Shape(
     normalized=True,
 )
 QUERY_KEY_VALUE_FP8 = Shape(
-    1024, 3072, ROTARY, ((11, Layout(256, 1, 6, 2)), (ANY, Layout(256, 1, 4, 1))), (), normalized=True, fp8=True
+    1024,
+    3072,
+    ROTARY,
+    ((11, Layout(256, 1, 6, 2)), (ANY, Layout(256, 1, 4, 1))),
+    ((32, WarpLayout(128, 1, 2, 2, 2, 2)), (ANY, WarpLayout(256, 1, 4, 2, 2, 2))),
+    normalized=True,
+    fp8=True,
 )
 GATED_LAYOUTS = (
     (16, Layout(128, 1, 8)),
@@ -243,8 +261,24 @@ class Product:
                 for width in widths
             }
         else:
-            fragments = pack_fragments(weight)
+            fragments = pack_fp8_fragments(weight) if shape.fp8 else pack_fragments(weight)
             self.weights = {width: by_unit(fragments, width) for width in widths}
+
+
+def quantized_projection(attention: SelfAttention) -> Product:
+    """The queries, keys and values of an attention that has FP8 weights."""
+    assert attention.fused_projection is not None and attention.fp8_projection is not None
+    weight, bias = attention.fused_projection
+    if kernel_target().wgmma:
+        quantized, _, scale = attention.fp8_projection
+        return Product(QUERY_KEY_VALUE_FP8, quantized.t().contiguous(), bias, float(scale))
+    else:
+        # note (XXXXRT666): no FP16 sum overflows with this scale. The weights of V5turbo and V5dev still span enough of E4M3 to lose no more than with the largest scale (2.6%).
+        weight = weight.float()
+        most = weight.abs().unflatten(1, (-1, FP16_SUMMED_INPUTS)).sum(2).amax()
+        scale = most * FP8_INPUT_BOUND / torch.finfo(torch.float16).max
+        quantized = (weight / scale).clamp_(-FP8_MAX, FP8_MAX).to(FP8_DTYPE)
+        return Product(QUERY_KEY_VALUE_FP8, quantized, bias, float(scale))
 
 
 @dataclass(frozen=True)
@@ -457,10 +491,8 @@ class FlowSampler:
         for block in estimator.transformer_blocks:
             assert block.attn.fused_projection is not None
             weight, bias = block.attn.fused_projection
-            # note (XXXXRT666): mma.sync takes FP8 on some of the GPUs without wgmma only.
-            if block.attn.fp8_projection is not None and kernel_target().wgmma:
-                quantized, _, scale = block.attn.fp8_projection
-                projection = Product(QUERY_KEY_VALUE_FP8, quantized.t().contiguous(), bias, float(scale))
+            if block.attn.fp8_projection is not None:
+                projection = quantized_projection(block.attn)
             else:
                 projection = Product(QUERY_KEY_VALUE, weight, bias)
             (up, _), _, down = block.ff.ff

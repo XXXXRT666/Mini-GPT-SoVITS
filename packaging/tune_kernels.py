@@ -356,14 +356,35 @@ def sweep_products(stream: torch.cuda.Stream, builder: Builder) -> list[dict[str
     phases, null = torch.ones(2048, 32, 2, device=device), torch.zeros(1, device=device)
     table = torch.tensor([[row_tiles * sampler.TILE, 0, 0, 0, 0, 0]] * rows, dtype=torch.int32, device=device)
     shapes = {"qkv": sampler.QUERY_KEY_VALUE, "up": sampler.EXPAND, "down": sampler.REDUCE}
+    if launcher.kernel_target(device).fp8:
+        shapes["qkv in FP8"] = sampler.QUERY_KEY_VALUE_FP8
+    else:
+        pass
+    # note (XXXXRT666): any bytes will do as FP8 weights, except infinities and NaNs, which could take another path.
+    weight_fp8 = torch.randint(0, 0x60, weight.shape, dtype=torch.uint8, device=device)
     results, cases = [], []
     for name, shape in shapes.items():
         for tiles, cut in product((9, 33, 132), WARP_CUTS):
-            layout = sampler.WarpLayout(*cut)
+            # note (XXXXRT666): FP8 weights are read 32 inputs at a time, so the same bytes ahead are half the units.
+            layout = sampler.WarpLayout(*cut[:-1], cut[-1] // (2 if shape.fp8 else 1))
             listed = torch.tensor([tiles, *range(tiles)], dtype=torch.int32, device=device)
             gated, scaled = ((vector if on else null) for on in (shape.finish == sampler.GATED, shape.normalized))
             hidden = out if shape.finish == sampler.GATED else null
-            arguments = (source, weight, vector, out, hidden, gated, sums, 32, scaled, scaled, sums, listed, table)
+            arguments = (
+                source,
+                weight_fp8 if shape.fp8 else weight,
+                vector,
+                out,
+                hidden,
+                gated,
+                sums,
+                32,
+                scaled,
+                scaled,
+                sums,
+                listed,
+                table,
+            )
             grid = -(-tiles // layout.groups), shape.outputs // layout.outputs
 
             def launch(shape=shape, layout=layout, grid=grid, arguments=arguments) -> None:

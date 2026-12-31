@@ -19,6 +19,7 @@ from mini_gpt_sovits.cuda_kernels.launcher import (
     TARGETS,
     Target,
     kernel_target,
+    pack_fp8_fragments,
     pack_fragments,
     supports_cuda_kernels,
 )
@@ -62,6 +63,18 @@ def test_pack_fragments_gives_each_lane_its_part_of_a_tile() -> None:
     assert not packed[1, 0, 4:].any()
 
 
+def test_pack_fp8_fragments_alternates_two_units() -> None:
+    weight = (torch.arange(32 * 64) % 251).to(torch.uint8).view(32, 64)
+    packed = pack_fp8_fragments(weight)
+    assert packed.shape == (2, 2, 32, 16)
+    # note (XXXXRT666): lane 6 of tile 1 has outputs 17 and 25, inputs 4 and 5 of both strips, of the third and the fourth 16 inputs.
+    rows, inputs = (17, 25, 17, 25), (36, 36, 44, 44)
+    expected = [
+        weight[row, first + unit + byte] for row, first in zip(rows, inputs) for unit in (0, 16) for byte in (0, 1)
+    ]
+    torch.testing.assert_close(packed[1, 1, 6], torch.stack(expected))
+
+
 def test_pack_tiles_holds_the_units_of_pack_weight() -> None:
     weight = torch.arange(32 * 24 * 3, dtype=torch.float32).view(32, 24, 3)
     units, tiles = (pack(weight, channels=32, ahead=4) for pack in (pack_weight, pack_tiles))
@@ -94,9 +107,11 @@ def test_decode_layouts_are_the_measured_ones() -> None:
     rtx_5060_ti += [(4, 0, 2, 64)] + [(8, 0, 2, 64, 2)] * 3
     rtx_4060_ti = [(1, 0, 1, 64), (2, 0, 1, 64)] + [(4, 0, 1, 64)] + [(4, 0, 1, 64, 2)] * 2
     rtx_4060_ti += [(4, 0, 2, 64, 2)] + [(8, 0, 2, 64, 2)] * 3
-    cards = ((9, 132, h200), (8, 128, rtx_4090), (8, 34, rtx_4060_ti), (12, 170, rtx_5090), (12, 36, rtx_5060_ti))
-    for major, processors, expected in cards:
-        assert [layout(count, TARGETS[major], processors) for count in rows] == [Layout(*cut) for cut in expected]
+    ada, blackwell = (8, 9), (12, 0)
+    cards = (((9, 0), 132, h200), (ada, 128, rtx_4090), (ada, 34, rtx_4060_ti))
+    cards += ((blackwell, 170, rtx_5090), (blackwell, 36, rtx_5060_ti))
+    for capability, processors, expected in cards:
+        assert [layout(count, TARGETS[capability], processors) for count in rows] == [Layout(*cut) for cut in expected]
 
 
 def test_flow_layouts_scale_with_the_number_of_processors() -> None:
@@ -106,7 +121,9 @@ def test_flow_layouts_scale_with_the_number_of_processors() -> None:
 
 
 @pytest.mark.parametrize("initial", [512, 768])
-@pytest.mark.parametrize("target", [TARGETS[8], TARGETS[12]], ids=lambda target: target.architecture)
+@pytest.mark.parametrize(
+    "target", [target for target in TARGETS.values() if not target.wgmma], ids=lambda target: target.architecture
+)
 def test_tiles_without_wgmma_cover_the_generator(initial: int, target: Target) -> None:
     """All channels of a residual block, whole numbers of output tiles, and less than 100 KB for the input."""
     widest_halo = (11 - 1) * 5
@@ -127,7 +144,12 @@ def test_listed_kernels_have_a_source_and_a_target() -> None:
 
 @pytest.mark.parametrize(
     ("capabilities", "expected"),
-    [([(8, 9), (12, 0)], {"sm_80", "sm_120"}), ([(7, 5)], set()), ([], {"sm_80", "sm_90a", "sm_120"})],
+    [
+        ([(8, 6), (8, 9)], {"sm_80", "sm_89"}),
+        ([(10, 3), (12, 0)], {"sm_100", "sm_120"}),
+        ([(7, 5)], set()),
+        ([], {target.architecture for target in TARGETS.values()}),
+    ],
 )
 def test_kernels_are_provided_for_the_gpus_of_the_machine(
     monkeypatch: pytest.MonkeyPatch, capabilities: list[tuple[int, int]], expected: set[str]
@@ -174,8 +196,8 @@ def test_every_kernel_file_compiles(tmp_path: Path) -> None:
 def test_queries_keys_and_values_match_pytorch(fp8: bool) -> None:
     if not torch.cuda.is_available() or not supports_cuda_kernels(torch.device("cuda")):
         pytest.skip("this GPU does not run the kernels")
-    elif fp8 and not kernel_target().wgmma:
-        pytest.skip("only wgmma multiplies FP8 here")
+    elif fp8 and not kernel_target().fp8:
+        pytest.skip("this GPU does not multiply FP8")
     else:
         torch.manual_seed(0)
     attention = dit.SelfAttention(1024).cuda().half()
@@ -188,9 +210,8 @@ def test_queries_keys_and_values_match_pytorch(fp8: bool) -> None:
     phases = dit.compute_rotary_phases(128, hidden.device)
     dit.apply_rotary(expected, phases[:64])
 
-    if attention.fp8_projection is not None:
-        quantized, _, weight_scale = attention.fp8_projection
-        product = sampler.Product(sampler.QUERY_KEY_VALUE_FP8, quantized.t().contiguous(), bias, float(weight_scale))
+    if fp8:
+        product = sampler.quantized_projection(attention)
     else:
         product = sampler.Product(sampler.QUERY_KEY_VALUE, weight, bias)
     # note (XXXXRT666): a row of two tiles, of which the first one is empty.

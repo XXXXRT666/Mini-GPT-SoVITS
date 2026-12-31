@@ -31,6 +31,11 @@ D u32 twice(float x) {
   const u32 h = f2h(x);
   return h | h << 16;
 }
+#if FP8
+D u32 fp8(u32 a, u32 b) { // two pairs of halves to four bytes
+  return __nv_fp8x2_e4m3(pair(a)).__x | (u32)__nv_fp8x2_e4m3(pair(b)).__x << 16;
+}
+#endif
 
 #if WGMMA
 // The shared memory passes through slots with barriers. A slot is filled by TMA
@@ -58,13 +63,22 @@ D A4 columns16(const A4 *at, int stride) {
       v.x, v.y, v.z, v.w);
   return v;
 }
-// 16 rows by COLUMNS strips, over one unit of 16 channels
+// 16 rows by 8 columns, over 16 channels or with FP8 over 32, summed in FP16
+D void multiply_tile(u32 *c, const A4 &a, u32 b0, u32 b1) {
+#if FP8
+  cute::SM89_16x8x32_F16E4M3E4M3F16_TN::fma(c[0], c[1], a.x, a.y, a.z, a.w, b0,
+                                            b1, c[0], c[1]);
+#else
+  mma16(c, a, b0, b1);
+#endif
+}
+// 16 rows by COLUMNS strips, over one unit of channels
 template <int COLUMNS>
 D void multiply_unit(u32 (*part)[2], const A4 &a, const A4 *weight) {
 #pragma unroll
   for (int n = 0; n < COLUMNS / 2; n++) {
-    mma16(part[n * 2], a, weight[n].x, weight[n].z);
-    mma16(part[n * 2 + 1], a, weight[n].y, weight[n].w);
+    multiply_tile(part[n * 2], a, weight[n].x, weight[n].z);
+    multiply_tile(part[n * 2 + 1], a, weight[n].y, weight[n].w);
   }
 }
 template <int COLUMNS> D void fold(float (*acc)[4], u32 (*part)[2]) {
@@ -205,11 +219,6 @@ struct S {
   __align__(16) Barrier arrived[RING], ready[RING], empty[RING];
 };
 SHARED(project, sizeof(S))
-#if FP8
-D u32 fp8(u32 a, u32 b) { // two pairs of halves to four bytes
-  return __nv_fp8x2_e4m3(pair(a)).__x | (u32)__nv_fp8x2_e4m3(pair(b)).__x << 16;
-}
-#endif
 extern "C" __global__ void
 project(const char *x, const char *weight, const u16 *bias, char *out,
         const char *hidden, const u16 *gate, const float2 *sums, int parts,
@@ -371,13 +380,14 @@ project(const char *x, const char *weight, const u16 *bias, char *out,
 #else
 // WO warps next to each other take COLUMNS strips of outputs each, for MA times
 // 16 tokens. The weights come from global memory straight to registers, UN
-// units of 16 inputs ahead, and the sums are FP16 for two chunks at a time.
+// units of 16 inputs ahead, or with FP8 of 32, two PAIRS of strips. The sums
+// are FP16 for two chunks at a time.
 constexpr int COLUMNS = NW / WO, SPLIT = 4 / MA, THREADS = WG * SPLIT * WO * 32,
-              UNITS = CHUNK / 16;
+              PAIRS = FP8 ? 2 : 1, UNITS = CHUNK / 16 / PAIRS;
 struct S {
   __align__(16) A4 a[RING][WG][CHUNK / 8][TILE];
   __align__(16) u16 late[OUT];
-  // two channels of a unit's two strips, their scales and shifts
+  // two channels of a pair of strips, their scales and shifts
   __align__(16) A4 affine[NORM ? INPUTS / 16 : 1][4];
   float2 sums[WG][NORM ? 4 : 1][TILE];
 };
@@ -404,13 +414,14 @@ project(const char *x, const char *weight, const u16 *bias, char *out,
         *(const u32 *)(bias + (y * NW + wo * COLUMNS + n) * 8 + (lane & 3) * 2);
 #pragma unroll
     for (int m = 0; m < MA; m++) {
-      acc[m][n][0] = acc[m][n][2] = low(b);
-      acc[m][n][1] = acc[m][n][3] = high(b);
+      acc[m][n][0] = acc[m][n][2] = FP8 ? 0.f : low(b);
+      acc[m][n][1] = acc[m][n][3] = FP8 ? 0.f : high(b);
       part[m][n][0] = part[m][n][1] = 0;
     }
   }
-  if (FINISH == GATED && threadIdx.x < OUT / 8)
-    *(A4 *)(s.late + threadIdx.x * 8) = ldg(gate + y * OUT + threadIdx.x * 8);
+  if ((FP8 || FINISH == GATED) && threadIdx.x < OUT / 8)
+    *(A4 *)(s.late + threadIdx.x * 8) =
+        ldg((FP8 ? bias : gate) + y * OUT + threadIdx.x * 8);
 #if NORM
   for (int i = threadIdx.x; i < INPUTS / 4; i += THREADS) {
     const int at = i / 4 * 16 + i % 4 * 2;
@@ -472,20 +483,37 @@ project(const char *x, const char *weight, const u16 *bias, char *out,
         next.template load<OUT / 16>(w, c * UNITS + from + UN, fragment);
 #pragma unroll
       for (int u = 0; u < UN; u++) {
+        const int first_pair = (from + u) * PAIRS;
 #if NORM
-        const A4 f = s.affine[c * UNITS + from + u][lane & 3];
+        A4 f[PAIRS];
+#pragma unroll
+        for (int e = 0; e < PAIRS; e++)
+          f[e] = s.affine[c * (CHUNK / 16) + first_pair + e][lane & 3];
 #endif
 #pragma unroll
         for (int m = 0; m < MA; m++) {
-          A4 a =
-              rows16(s.a[c % RING][g][(from + u) * 2] + token + m * 16, TILE);
+          A4 a[PAIRS];
+#pragma unroll
+          for (int e = 0; e < PAIRS; e++) {
+            a[e] = rows16(
+                s.a[c % RING][g][(first_pair + e) * 2] + token + m * 16, TILE);
 #if NORM
-          a.x = fma2(fma2(a.x, inverse[m][0], minus[m][0]), f.x, f.z);
-          a.y = fma2(fma2(a.y, inverse[m][1], minus[m][1]), f.x, f.z);
-          a.z = fma2(fma2(a.z, inverse[m][0], minus[m][0]), f.y, f.w);
-          a.w = fma2(fma2(a.w, inverse[m][1], minus[m][1]), f.y, f.w);
+            a[e].x =
+                fma2(fma2(a[e].x, inverse[m][0], minus[m][0]), f[e].x, f[e].z);
+            a[e].y =
+                fma2(fma2(a[e].y, inverse[m][1], minus[m][1]), f[e].x, f[e].z);
+            a[e].z =
+                fma2(fma2(a[e].z, inverse[m][0], minus[m][0]), f[e].y, f[e].w);
+            a[e].w =
+                fma2(fma2(a[e].w, inverse[m][1], minus[m][1]), f[e].y, f[e].w);
 #endif
-          multiply_unit<COLUMNS>(part[m], a, now.of[u]);
+          }
+#if FP8
+          // a byte pair of each strip pair, the order of pack_fp8_fragments
+          a[0] = {fp8(a[0].x, a[1].x), fp8(a[0].y, a[1].y), fp8(a[0].z, a[1].z),
+                  fp8(a[0].w, a[1].w)};
+#endif
+          multiply_unit<COLUMNS>(part[m], a[0], now.of[u]);
         }
       }
     }
@@ -500,8 +528,8 @@ project(const char *x, const char *weight, const u16 *bias, char *out,
   for (int m = 0; m < MA; m++)
     finish<COLUMNS>(acc[m], s.late + wo * COLUMNS * 8, y * NW + wo * COLUMNS,
                     tile, token + m * 16 + (lane >> 2),
-                    {out, hidden, new_sums, rows, phases, row_tiles}, 1.f,
-                    [] { return true; });
+                    {out, hidden, new_sums, rows, phases, row_tiles},
+                    weight_scale, [] { return true; });
 }
 #endif
 #endif

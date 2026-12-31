@@ -39,13 +39,17 @@ class Target:
     """Asynchronous matrix multiplies and the TMA copies that feed them."""
     large_shared: bool
     """More than 200 KB of shared memory for a block instead of about 100."""
+    fp8: bool = True
+    """Matrix multiplies in E4M3."""
 
 
-# note (XXXXRT666): by the major compute capability: Ampere and Ada (30 and 40 series), Hopper, Blackwell (50 series)
+# note (XXXXRT666): by the oldest compute capability: Ampere (30 series), Ada (40 series), Hopper, Blackwell (B200), Blackwell (50 series)
 TARGETS = {
-    8: Target("sm_80", dependent=False, wgmma=False, large_shared=False),
-    9: Target("sm_90a", dependent=True, wgmma=True, large_shared=True),
-    12: Target("sm_120", dependent=True, wgmma=False, large_shared=False),
+    (8, 0): Target("sm_80", dependent=False, wgmma=False, large_shared=False, fp8=False),
+    (8, 9): Target("sm_89", dependent=False, wgmma=False, large_shared=False),
+    (9, 0): Target("sm_90a", dependent=True, wgmma=True, large_shared=True),
+    (10, 0): Target("sm_100", dependent=True, wgmma=False, large_shared=True),
+    (12, 0): Target("sm_120", dependent=True, wgmma=False, large_shared=False),
 }
 
 
@@ -75,10 +79,20 @@ def launcher() -> ctypes.PyDLL:
     return ctypes.PyDLL(DRIVER)
 
 
+def find_target(capability: tuple[int, int]) -> Target | None:
+    """The newest build that a GPU of this compute capability runs, if any."""
+    major, minor = capability
+    return next((TARGETS[major, oldest] for oldest in range(minor, -1, -1) if (major, oldest) in TARGETS), None)
+
+
 @functools.cache
 def kernel_target(device: torch.device | None = None) -> Target:
     """The build that the device, by default the current one, runs."""
-    return TARGETS[torch.cuda.get_device_capability(device)[0]]
+    target = find_target(torch.cuda.get_device_capability(device))
+    if target is None:
+        raise RuntimeError(f"no CUDA kernels for {torch.cuda.get_device_name(device)}")
+    else:
+        return target
 
 
 @functools.cache
@@ -93,7 +107,7 @@ def supports_cuda_kernels(device: torch.device) -> bool:
         device.type == "cuda"
         and os.environ.get("MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS") != "1"
         and current_platform.has_triton()
-        and torch.cuda.get_device_capability(device)[0] in TARGETS
+        and find_target(torch.cuda.get_device_capability(device)) is not None
     )
 
 
@@ -214,3 +228,9 @@ def pack_fragments(weight: torch.Tensor) -> torch.Tensor:
         (group + row) * 16 + quad * 2 + column for start in (0, 8) for row in (0, 8) for column in (start, start + 1)
     ]
     return tiles[:, :, torch.stack(order, 1).flatten().to(weight.device)].view(-1, inputs // 16, 32, 8).contiguous()
+
+
+def pack_fp8_fragments(weight: torch.Tensor) -> torch.Tensor:
+    """[M, K] E4M3 to [M / 16, K / 32, 32, 16]: the same for m16n8k32. A lane's four bytes are two of 16 inputs and two of the next 16, as dit.cu converts the other operand."""
+    pairs = pack_fragments(weight.view(torch.uint8)).unflatten(1, (-1, 2)).unflatten(4, (4, 2))
+    return pairs.permute(0, 1, 3, 4, 2, 5).flatten(3).contiguous()

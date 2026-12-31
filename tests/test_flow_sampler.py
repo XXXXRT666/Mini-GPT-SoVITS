@@ -8,7 +8,9 @@ from unittest.mock import Mock
 import pytest
 import torch
 
-from mini_gpt_sovits.cuda_kernels.launcher import pack_fragments
+from mini_gpt_sovits.cuda_kernels.compiler import listed_variants
+from mini_gpt_sovits.cuda_kernels.launcher import TARGETS, Target, pack_fragments
+from mini_gpt_sovits.sovits_v5 import sampler
 from mini_gpt_sovits.sovits_v5.block_cache import BlockCacheConfig
 from mini_gpt_sovits.sovits_v5.dit import TEXT_CHANNELS
 from mini_gpt_sovits.sovits_v5.dit_embeddings import TextEmbedding
@@ -31,6 +33,24 @@ from mini_gpt_sovits.sovits_v5.sampler import (
 
 
 SHAPES = ATTENTION_OUT, ENTER, EXPAND, LEAVE, QUERY_KEY_VALUE, QUERY_KEY_VALUE_FP8, REDUCE
+
+
+@pytest.mark.parametrize("target", TARGETS.values(), ids=lambda target: target.architecture)
+def test_every_product_kernel_is_listed(target: Target, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A kernel that is not would be compiled when the server starts."""
+    kernel = Mock()
+    monkeypatch.setattr(sampler, "Kernel", kernel)
+    monkeypatch.setattr(sampler, "kernel_target", lambda: target)
+    listed = {
+        (variant.wgmma, variant.defines)
+        for variant in listed_variants()
+        if (variant.target, variant.file) == (target.architecture, "dit.cu")
+    }
+    for shape in SHAPES:
+        for _, layout in shape.layouts if target.fp8 or not shape.fp8 else ():
+            sampler.product_kernel.__wrapped__(shape, layout)
+            _, _, *defines = kernel.call_args.args
+            assert (kernel.call_args.kwargs["wgmma"], tuple(defines)) in listed
 
 
 @pytest.fixture

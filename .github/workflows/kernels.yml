@@ -57,7 +57,7 @@ jobs:
         env:
           TAG: ${{ steps.release.outputs.tag }}
           NOTES: |
-            The CUDA kernels in `mini_gpt_sovits/cuda_kernels`, compiled for GeForce RTX 30 and 40 series and A100 (`sm_80`), H100 and H200 (`sm_90a`), and GeForce RTX 50 series (`sm_120`).
+            The CUDA kernels in `mini_gpt_sovits/cuda_kernels`, compiled for GeForce RTX 30 series and A100 (`sm_80`), GeForce RTX 40 series (`sm_89`), H100 and H200 (`sm_90a`), B200 and B300 (`sm_100`), and GeForce RTX 50 series (`sm_120`).
 
             You do not need to download this file yourself: installing Mini-GPT-SoVITS does it.
 
