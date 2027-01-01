@@ -612,9 +612,7 @@ class FlowSampler:
         full_steps = max(1, self.cache.warmup_steps)
         for index in range(BLOCK_COUNT):
             if index == front_blocks > 0:
-                # note (XXXXRT666): the kernels take the sampled frames of each tile, and a longer stride would leave none to compare
-                stride = min(self.cache.downsample, TILE)
-                shared = place.tiles, place.rows, place.row_tiles, stride
+                shared = place.tiles, place.rows, place.row_tiles, self.cache.downsample
                 self.compare((place.capacity,), self.entered, self.front, self.front_added, self.change, *shared)
                 self.choose(
                     (1,),

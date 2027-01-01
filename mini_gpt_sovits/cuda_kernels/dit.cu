@@ -1092,7 +1092,9 @@ struct Added {
 SHARED(compare, sizeof(Measured))
 SHARED(choose, sizeof(Chosen))
 SHARED(settle, sizeof(Added))
-// |front - input - last| and |last|, summed over every `stride`-th token
+// |front - input - last| and |last|, summed over every `stride`-th token of the
+// row. The first one of a tile, `skip`, lies past its end in some tiles of a
+// stride above TILE.
 extern "C" __global__ void compare(const char *input, const char *front,
                                    const char *last, float2 *change,
                                    const int *tiles, const Row *rows,
@@ -1104,11 +1106,13 @@ extern "C" __global__ void compare(const char *input, const char *front,
   if (blockIdx.x >= tiles[0])
     return;
   const int tile = tiles[1 + blockIdx.x], first = (tile % row_tiles - 1) * TILE,
-            tokens = rows[tile / row_tiles].tokens, picked = TILE / stride;
+            tokens = rows[tile / row_tiles].tokens,
+            skip = (stride - first % stride) % stride,
+            picked = (TILE + stride - 1 - skip) / stride;
   const i64 at = tile * TILE_BYTES(STRIPS * 8);
   float2 sum = {0.f, 0.f};
   for (int i = threadIdx.x; i < STRIPS * picked; i += blockDim.x) {
-    const int token = i % picked * stride;
+    const int token = skip + i % picked * stride;
     if (first + token >= tokens)
       continue;
     const i64 from = at + (i / picked * TILE + token) * 16;
@@ -1178,7 +1182,8 @@ extern "C" __global__ void settle(const char *input, const char *front,
     return;
   const int tile = tiles[1 + blockIdx.x], slice = blockIdx.y,
             token = threadIdx.x % TILE, k = threadIdx.x / TILE;
-  const bool reuse = rows[tile / row_tiles].reuse;
+  const bool reuse = rows[tile / row_tiles].reuse,
+             sampled = ((tile % row_tiles - 1) * TILE + token) % stride == 0;
   const i64 at =
       tile * TILE_BYTES(STRIPS * 8) + ((slice * 4 + k) * 4 * TILE + token) * 16;
   float2 sum = {0.f, 0.f};
@@ -1195,7 +1200,7 @@ extern "C" __global__ void settle(const char *input, const char *front,
       sum.x += h, sum.y += h * h;
     }
     *(A4 *)((reuse ? hidden : middle) + here) = pack(v);
-    if (!reuse && token % stride == 0) {
+    if (!reuse && sampled) {
       const A4 c = ldg(input + here);
       halves(y, c);
 #pragma unroll

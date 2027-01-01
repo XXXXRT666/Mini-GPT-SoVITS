@@ -109,13 +109,9 @@ def test_by_unit_puts_the_units_of_a_block_in_order() -> None:
     torch.testing.assert_close(units[1, 2, 0], fragments[2, 2])
 
 
-@pytest.mark.parametrize(
-    ("warmup_steps", "full_steps", "downsample", "stride"), [(0, 1, 4, 4), (1, 1, 64, 64), (3, 3, 200, TILE)]
-)
-def test_the_block_cache_starts_full_and_samples_every_tile(
-    warmup_steps: int, full_steps: int, downsample: int, stride: int
-) -> None:
-    cache = BlockCacheConfig(mode="f1", threshold=0.05, warmup_steps=warmup_steps, downsample=downsample)
+@pytest.mark.parametrize(("warmup_steps", "full_steps", "stride"), [(0, 1, 4), (1, 1, 64), (3, 3, 200)])
+def test_the_block_cache_starts_full_and_takes_any_stride(warmup_steps: int, full_steps: int, stride: int) -> None:
+    cache = BlockCacheConfig(mode="f1", threshold=0.05, warmup_steps=warmup_steps, downsample=stride)
     sampler: Any = Mock(spec=FlowSampler, cache=cache, max_rows=2)
     for name in ("entered", "front", "front_added", "middle_added", "hidden", "change", "work_list", "sums"):
         setattr(sampler, name, name)

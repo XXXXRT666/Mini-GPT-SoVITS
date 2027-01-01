@@ -17,6 +17,7 @@ from mini_gpt_sovits.cuda_kernels.compiler import compile_job, compile_jobs, fin
 from mini_gpt_sovits.cuda_kernels.launcher import (
     KERNELS,
     TARGETS,
+    Kernel,
     Target,
     kernel_target,
     pack_fp8_fragments,
@@ -244,3 +245,38 @@ def test_queries_keys_and_values_match_pytorch(fp8: bool) -> None:
     )
     error = actual[:, 1].transpose(1, 2).flatten(2).float() - expected
     assert error.norm() / expected.norm() < (0.1 if fp8 else 0.01)
+
+
+@pytest.mark.parametrize("stride", [4, 5, 48, 64, 128, 200])
+def test_the_block_cache_samples_every_stride_th_frame_of_a_row(stride: int) -> None:
+    """Each row changes in another frame. Only the rows where that frame is sampled run again, and they keep new residuals of the sampled frames."""
+    if not torch.cuda.is_available() or not supports_cuda_kernels(torch.device("cuda")):
+        pytest.skip("this GPU does not run the kernels")
+    else:
+        frames, row_tiles = 2 * sampler.TILE + 30, 4
+    capacity, width = frames * (row_tiles - 1), sampler.HIDDEN_CHANNELS
+
+    def states(values: torch.Tensor) -> torch.Tensor:
+        tiles = sampler.tiled(values.half().cuda().expand(frames, frames, width), row_tiles - 1)
+        return F.pad(tiles, (0, 0, 0, 0, 0, 0, 1, 0)).flatten(0, 1).contiguous()
+
+    entered, front_added, added, hidden, later = (states(torch.full((1, 1, 1), value)) for value in (0.0, 1, 0, 9, 3))
+    front = states(1 + 4 * torch.eye(frames)[..., None])
+    rows = torch.zeros(frames, sampler.ROW_FIELDS, dtype=torch.int32, device="cuda")
+    rows[:, 0] = frames
+    listed = torch.arange(frames * row_tiles, device="cuda").view(frames, -1)[:, 1:]
+    tiles = torch.cat((torch.tensor([capacity], device="cuda"), listed.flatten())).int()
+    work, change = torch.zeros_like(tiles), torch.zeros(frames * row_tiles, 2, device="cuda")
+    sums = torch.zeros(frames * row_tiles, sampler.CACHE_SLICES, sampler.TILE, 2, device="cuda")
+    compare, choose, settle = (Kernel(sampler.SOURCE, name, "CACHE=1") for name in ("compare", "choose", "settle"))
+    shared = tiles, rows, row_tiles, stride
+    compare((capacity,), entered, front, front_added, change, *shared)
+    choose((1,), change, rows, work, frames, row_tiles, 0, 0.05)
+    sampled = torch.arange(frames, device="cuda") % stride == 0
+    assert torch.equal(rows[:, 3] == 0, sampled)
+    assert torch.equal(work[1 : 1 + work[0]], listed[sampled].flatten().int())
+    settle((capacity, sampler.CACHE_SLICES), entered, later, hidden, added, front_added, sums, *shared)
+    kept = front_added.view(frames, row_tiles, -1, sampler.TILE, 8)[:, 1:]
+    kept = kept.transpose(2, 3).reshape(frames, -1, width)[:, :frames]
+    expected = torch.where(sampled[:, None] & sampled, 3.0, 1.0)
+    assert torch.equal(kept.float(), expected[..., None].expand_as(kept))
