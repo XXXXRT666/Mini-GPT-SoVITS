@@ -530,6 +530,7 @@ NVIDIA 结果均为单卡实测，详见[测试环境与复现脚本](benchmarks
 ## 其他说明
 
 - `--max-rows` 设置同时解码的句子数，默认 32，超出的句子会排队。KV 缓存在 32 行时为 2.3 GiB，行数更多时最多 6 GiB，显存不足时会自动减小。也可以用 `--kv-cache-tokens` 指定缓存的 token 数，每个 token 占 48 KB。
+- 四个模型用默认参数都能在 6 GB 显存的显卡上运行。RTX 2060 走纯 PyTorch 实现，速度为 7–11 倍实时，V5dev 约 2 倍。显存更小时加上 `--max-rows 2 --vocoder-batch-size 1 --kv-cache-tokens 3100`，峰值显存为 V2 Pro 3.0 GiB、V2 ProPlus 3.2 GiB、V5turbo 4.3 GiB、V5dev 4.4 GiB。
 - CUDA Kernel 编译或加载失败时，可设置 `MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS=1` 改用 Triton。
 - Triton 编译失败时，可设置 `MINI_GPT_SOVITS_DISABLE_TRITON=1` 改用纯 PyTorch，速度会慢数倍。
 - 设置 `MINI_GPT_SOVITS_DISABLE_VARLEN=1` 可停用变长注意力，改用带掩码的 PyTorch SDPA。

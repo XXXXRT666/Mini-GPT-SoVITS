@@ -530,6 +530,7 @@ End to end:
 ## Notes
 
 - `--max-rows` sets how many sentences decode at once, 32 by default; the rest wait. The KV cache takes 2.3 GiB for 32 rows and at most 6 GiB for more, less when the GPU is short of memory. `--kv-cache-tokens` sets its size in tokens of 48 KB each.
+- All four models run with the default settings on a 6 GB GPU. An RTX 2060 uses the PyTorch implementation and generates 7–11 seconds of audio per second, or about 2 with V5dev. With less memory, add `--max-rows 2 --vocoder-batch-size 1 --kv-cache-tokens 3100`: V2 Pro then peaks at 3.0 GiB, V2 ProPlus at 3.2 GiB, V5turbo at 4.3 GiB and V5dev at 4.4 GiB.
 - If the CUDA kernels fail to compile or load, set `MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS=1` to use Triton instead.
 - If Triton fails to compile, set `MINI_GPT_SOVITS_DISABLE_TRITON=1` to use pure PyTorch, which is several times slower.
 - Set `MINI_GPT_SOVITS_DISABLE_VARLEN=1` to use masked PyTorch SDPA instead of variable-length attention.
