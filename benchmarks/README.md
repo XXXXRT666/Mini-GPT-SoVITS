@@ -62,18 +62,18 @@ C is the number of concurrent HTTP requests. Each worker waits for the entire re
 
 ## Published runs
 
-We ran one model per GPU at a time, with the server and load generator on the same host. All measurements used the default inference kernels, 8 PyTorch threads, Python 3.15.3, PyTorch 2.16.0+cu132, Triton 3.9.0 and Transformers 5.27.1. The client used Python 3.12.3 and aiohttp 3.14.5. The client ran on two logical CPUs separate from the server. We assigned the server 14 logical CPUs on the Ryzen 7 5700X, 12 on the Core Ultra 5 235 and 10 on the other hosts.
+We ran one model per GPU at a time, with the server and load generator on the same host. All measurements used the default inference kernels, 8 PyTorch threads, Python 3.15.3, PyTorch 2.16.0+cu132, Triton 3.9.0 and Transformers 5.27.1. The client used Python 3.12.3 and aiohttp 3.14.5. The client ran on two logical CPUs separate from the server. We assigned the server 12 logical CPUs on the Core Ultra 5 235 and 10 on the other hosts.
 
 | GPU | Host CPU | Power limit | Driver |
 |:---|:---|---:|:---|
 | H200 | Xeon Platinum 8480C | 700 W | 595.71.05 |
 | RTX 5090 | Core Ultra 5 235 | 575 W | 580.178.04 |
 | RTX 4090 | Ryzen 9 7900 | 450 W | 595.91.07 |
-| RTX 5060 Ti 16 GB | Ryzen 9 7950X | 180 W | 595.112.13 |
-| RTX 4060 Ti 16 GB | Ryzen 7 5700X | 165 W | 620.73.04 |
+| RTX 5060 Ti 16 GB | Core i5-13600K | 180 W | 580.196.07 |
+| RTX 4060 Ti 16 GB | Core i5-11600K | 165 W | 620.73.04 |
 
 The H200 tests ran on [e049eab](https://github.com/XXXXRT666/Mini-GPT-SoVITS/tree/e049eaba7e64be0f4ad69b00030c8c9ded3ce5d3) with four GPUs on a shared host, one per model. Each server and client used the GPU's NUMA node. For the V2 fixed-reference runs, PyTorch reported that its JIT disk cache directory was unavailable. The startup times include that condition. We created the directories before the new-reference and long-text runs.
 
-The RTX 5090 and 4090 tests ran on [0ea027b](https://github.com/XXXXRT666/Mini-GPT-SoVITS/tree/0ea027bd05121b2e50ade0eab9d9f28319427436), which runs the V5 projections in FP8 on these cards. The RTX 4090 used an earlier revision of that commit with the same kernels for this GPU. The RTX 5060 Ti and 4060 Ti tests ran on [a57b94b](https://github.com/XXXXRT666/Mini-GPT-SoVITS/tree/a57b94bacd408010850eb36527e73db95bbbbbc5), before FP8, so their V5 results do not include it. Each card ran all four models in sequence. CPU and driver differences can affect results, especially for new references. These tests measure performance only. They do not assess voice similarity or speech recognition accuracy.
+The RTX 5090 and 4090 tests ran on [0ea027b](https://github.com/XXXXRT666/Mini-GPT-SoVITS/tree/0ea027bd05121b2e50ade0eab9d9f28319427436), which runs the V5 projections in FP8 on these cards. The RTX 4090 used an earlier revision of that commit with the same kernels for this GPU. The RTX 5060 Ti and 4060 Ti tests ran on [141882a](https://github.com/XXXXRT666/Mini-GPT-SoVITS/tree/141882a), which also uses FP8. Each card ran all four models in sequence. CPU and driver differences can affect results, especially for new references. These tests measure performance only. They do not assess voice similarity or speech recognition accuracy.
 
 The GPT speeds were measured separately on [141882a](https://github.com/XXXXRT666/Mini-GPT-SoVITS/tree/141882a), in at least two processes per card. The H200 host is the one above. The others are an RTX 5090 (600 W, Ryzen 9 7950X, driver 595.91.07), an RTX 4090 (450 W, Ryzen 7 9700X, driver 595.99.02), an RTX 5060 Ti 16 GB (180 W, Core i5-13600K, driver 580.196.07), an RTX 4060 Ti 16 GB (165 W, Core i5-11600K, driver 620.73.04), an RTX 3050 6 GB (60 W, Ryzen 5 4500, driver 615.71.09) and an RTX 2060 6 GB (130 W, Xeon E5-2673 v3, driver 615.71.09). The RTX 2060 supports neither the CUDA kernels nor Triton and runs the PyTorch path. Repeated runs agreed within 0.2% for decoding and 8% for prefill, except for the first process on the RTX 5090. It decoded 3,270 TPS instead of 7,430 for a reason we did not find, and the five after it did not repeat this, so the table leaves it out.
