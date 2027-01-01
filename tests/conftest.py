@@ -13,6 +13,7 @@ collect_ignore = (
         "test_pytorch_graphs.py",
         "test_reference.py",
         "test_request.py",
+        "test_sentence_head.py",
         "test_server.py",
         "test_vocoder_batches.py",
     ]

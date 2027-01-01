@@ -74,7 +74,7 @@ curl -s http://127.0.0.1:8000/v1/audio/speech -H 'Content-Type: application/json
 
 With sentence splitting enabled (the default), `input` accepts up to 30,000 characters. `max_new_tokens` limits the semantic tokens of the entire request; the default, 270,000, is also the maximum and covers about three hours of speech.
 
-`ref_audio` is a file path on the server or a base64 `data:` URI, 3–10 seconds long. With `"stream": true`, audio is returned as each sentence completes, by default as WAV without a length in the header; `"response_format": "pcm"` returns 16-bit PCM and `"stream_format": "sse"` returns server-sent events. For ten minutes, `GET /v1/audio/speech/{id}` returns the finish reason and token counts of a streamed request, or its error; the ID is in the `x-speech-id` response header.
+`ref_audio` is a file path on the server or a base64 `data:` URI, 3–10 seconds long. With `"stream": true`, audio is returned as each sentence completes, by default as WAV without a length in the header. An idle CUDA server returns about the first second of the first sentence early if it expects to deliver the rest in time. `"response_format": "pcm"` returns 16-bit PCM and `"stream_format": "sse"` returns server-sent events. For ten minutes, `GET /v1/audio/speech/{id}` returns the finish reason and token counts of a streamed request, or its error; the ID is in the `x-speech-id` response header.
 
 On macOS the server processes one request at a time and by default queues up to two more (`--max-queued-requests`); further requests receive 503. A file path in `ref_audio` must be under the directory given by `--allowed-local-media-path`. The text-to-semantic model uses 6-bit quantization by default; `--semantic-bits 16` switches it to float16.
 

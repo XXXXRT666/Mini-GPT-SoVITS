@@ -23,6 +23,18 @@ CUDA_SENTENCE_BATCH_SIZES: dict[SoVITSVersion, int] = {
 # note (XXXXRT666): GPUs of 8 GB and less run a quarter of these batches. The graphs and activations of full ones do not fit beside the decoder, and for a few requests they are no faster.
 SMALL_GPU_MEMORY = 10 << 30
 SMALL_GPU_BATCH_DIVISOR = 4
+# note (XXXXRT666): the first audio of a stream is made from this many semantic tokens of its first sentence, which give at most HEAD_SECONDS of audio.
+HEAD_TOKENS = 32
+HEAD_SECONDS = 0.9
+# note (XXXXRT666): the listener hears a pause if the rest of the sentence comes after the head has played. How long it takes depends on the GPU, the load and the length of the sentence, so a head is only sent if it outlasts the longest wait per phone of this many recent streams by this factor.
+HEAD_WAITS = 8
+HEAD_MARGIN = 1.25
+# note (XXXXRT666): a head is extra work for the vocoder, so only streams that run beside few other requests get one. On an H200, V5 heads took 6% to 9% of the throughput of four streams without starting their audio sooner, v2 heads halved the wait of four streams at the same throughput.
+HEAD_REQUEST_LIMITS: dict[SoVITSVersion, int] = {"v2": 4, "v2Pro": 4, "v2ProPlus": 4, "v5dev": 2, "v5turbo": 2}
+# note (XXXXRT666): the content encoder still changes the last tokens of a head when more follow, so they wait for the rest.
+HEAD_UNSETTLED_TOKENS = 4
+# note (XXXXRT666): the content encoder attends to all of its input and slurs the first syllables of a head that it reads alone, so the end of the reference goes in front. With the head this fills the graphs of 320 frames.
+HEAD_CONTEXT_TOKENS = 128
 SOVITS_VERSIONS: tuple[SoVITSVersion, ...] = get_args(SoVITSVersion)
 # note (XXXXRT666): V5 replaces the VITS flow and generator with flow-matching mels and a 48 kHz vocoder
 VITS_DECODER_VERSIONS: tuple[SoVITSVersion, ...] = ("v2", "v2Pro", "v2ProPlus")

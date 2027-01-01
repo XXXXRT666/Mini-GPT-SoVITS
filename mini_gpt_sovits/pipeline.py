@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 import queue
 import threading
+import time
 import uuid
 from collections.abc import Iterator, Mapping
 from contextlib import nullcontext
@@ -32,6 +33,7 @@ from mini_gpt_sovits.preprocess import (
     RequestError,
     parse_request,
 )
+from mini_gpt_sovits.sovits.config import HEAD_REQUEST_LIMITS, HEAD_SECONDS, HEAD_TOKENS
 from mini_gpt_sovits.sovits_v5.block_cache import BlockCacheMode
 from mini_gpt_sovits.state import GPTSoVITSState, HandoffEvents, SentenceStream
 from mini_gpt_sovits.t2s.engine import SentenceJob, TextToSemanticEngine
@@ -268,7 +270,9 @@ class Pipeline:
         else:
             context_length = self.options.unsplit_context_length
         jobs = []
-        for sentence in sentences:
+        # note (XXXXRT666): a head lasts about a second, which an unsplit text can outlast. At another speed its frames would not fall on those of the whole sentence.
+        has_head = first and item.request.stream and self.prefix_rows > 0 and state.split_sentences and state.speed == 1
+        for index, sentence in enumerate(sentences):
             phone_count = sentence.phone_ids.shape[0]
             prompt_length = phone_count + sentence.prompt_semantic_ids.shape[0]
             if phone_count < 1:
@@ -290,9 +294,30 @@ class Pipeline:
                         streaming=item.request.stream,
                         on_finished=partial(self.sentence_finished, job),
                         on_failed=item.sink.fail,
+                        on_head=partial(self.head_decoded, job) if has_head and index == 0 else None,
                     )
                 )
         self.engine.submit(jobs, ready)
+
+    def head_decoded(self, job: SpeechJob, row: SentenceJob) -> None:
+        """On the engine thread: let an idle vocoder make the first audio of a stream before the first sentence is complete."""
+        requests = len({running.group for running in self.engine.running})
+        if job.sink.cancelled or requests > HEAD_REQUEST_LIMITS[self.sovits_version] or not self.vocoder.is_idle():
+            return
+        else:
+            state = job.state
+        if state.stream is None:
+            state.stream = SentenceStream(emit_chunks=True)
+        else:
+            pass
+        state.stream.head_semantic_ids = self.engine.semantic_ids_on_device(row.outputs[:HEAD_TOKENS])
+        assert self.engine.stream is not None
+        state.stream_event = self.engine_events.record(self.engine.stream)
+        state.stream.head_time = time.perf_counter()
+        if self.vocoder.rest_seconds(state) <= HEAD_SECONDS:
+            self.vocoder.submit_head(job)
+        else:
+            pass
 
     def sentence_finished(self, job: SpeechJob, row: SentenceJob) -> None:
         """On the engine thread: hand contiguous finished sentences to the vocoder."""

@@ -13,6 +13,7 @@ from mini_gpt_sovits.sovits.config import (
     V5_FEATURE_FRAME_STRIDE,
     V5_REFERENCE_FRAMES,
 )
+from mini_gpt_sovits.sovits.synthesizer import SentenceHead
 from mini_gpt_sovits.t2s.runner import TextToSemanticState
 
 
@@ -55,6 +56,11 @@ class SentenceStream:
     emit_chunks: bool = True
     has_emitted_audio: bool = False
     waveforms: list[torch.Tensor] = field(default_factory=list)
+    # note (XXXXRT666): the first semantic ids of the first sentence while it still decodes, and what the vocoder made of them
+    head_semantic_ids: torch.Tensor | None = None
+    head: SentenceHead | None = None
+    # note (XXXXRT666): since when the rest of that sentence is waited for
+    head_time: float | None = None
 
 
 @dataclass(kw_only=True)

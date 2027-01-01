@@ -38,8 +38,10 @@ from mini_gpt_sovits.sovits.synthesizer import (
     STYLE_FREQUENCY_BINS,
     ContentBatch,
     SemanticCodec,
+    SentenceHead,
     VoiceReference,
     batch_content,
+    head_content,
     shared_voice,
 )
 from mini_gpt_sovits.sovits.text_encoder import (
@@ -53,6 +55,7 @@ from mini_gpt_sovits.sovits_v5.block_cache import (
 )
 from mini_gpt_sovits.sovits_v5.cfm import ConditionalFlowMatching
 from mini_gpt_sovits.sovits_v5.chunking import (
+    ROLLING_TAIL_FRAMES,
     TOTAL_CHUNK_FRAMES,
     synthesize_mel,
 )
@@ -68,6 +71,8 @@ from mini_gpt_sovits.utils.lru_cache import TensorLruCache
 GRAPH_FRAME_CAPACITIES = (768, 896, TOTAL_CHUNK_FRAMES)
 # note (XXXXRT666): the V5 waveform generator consumes 100 Hz mel frames.
 WAVEFORM_FRAME_CAPACITIES = (384, 640, 896)
+# note (XXXXRT666): a sample depends on this many mel frames to each side, by the kernel sizes and dilations of the generator.
+GENERATOR_REACH_FRAMES = 12
 # note (XXXXRT666): 50 Hz content frame and phone capacities for CUDA-graphed V5 content encoding.
 CONTENT_FRAME_CAPACITIES = ((192, 96), (320, 160), (448, 224))
 CONTENT_GRAPH_ROW_COUNTS = (1, 4, 8, 16)
@@ -414,6 +419,73 @@ class SoVITSV5Synthesizer(SemanticCodec):
         self.reference_cache.put(reference.key, condition)
         return condition
 
+    def target_features(
+        self,
+        semantic_ids: list[torch.Tensor],
+        phone_ids: list[torch.Tensor],
+        references: list[VoiceReference],
+        *,
+        speed: float,
+    ) -> tuple[torch.Tensor, list[int]]:
+        """Flow conditioning [batch, 512, mel frames] of sentences sorted longest first, and their mel lengths."""
+        conditions = [self.condition(references[0])] if shared_voice(references) else map(self.condition, references)
+        timbre_embedding, conditioning = (torch.cat(parts) for parts in list(zip(*conditions, strict=True))[:2])
+        batch = batch_content(semantic_ids, phone_ids)
+        lengths = [frames * V5_FEATURE_FRAME_STRIDE for frames in speed_adjusted_lengths(batch.content_lengths, speed)]
+        mel_lengths = padded_lengths(lengths, batch.semantic_ids.device)
+        return self.content_features(batch, timbre_embedding, conditioning, speed, mel_lengths), lengths
+
+    def synthesize_mel(
+        self,
+        features: torch.Tensor,
+        references: list[VoiceReference],
+        *,
+        lengths: list[int],
+        flow_steps: int,
+        guidance_rate: float,
+        generators: list[torch.Generator | None],
+        block_cache_config: BlockCacheConfig,
+        previous: tuple[torch.Tensor, torch.Tensor] | None = None,
+    ) -> torch.Tensor:
+        """Normalized mel [batch, 100, frames] of features, sorted longest first. previous holds the features and the mel of the ROLLING_TAIL_FRAMES before them."""
+        if self.sampler is None:
+            conditions = (
+                [self.condition(references[0])] if shared_voice(references) else map(self.condition, references)
+            )
+            reference_features, reference_mel = (torch.cat(parts) for parts in list(zip(*conditions, strict=True))[2:])
+            return synthesize_mel(
+                self.cfm,
+                reference_features,
+                features,
+                reference_mel,
+                flow_steps=flow_steps,
+                guidance_rate=guidance_rate,
+                target_lengths=lengths,
+                generators=generators,
+                block_cache_config=block_cache_config,
+                previous=previous,
+            )
+        else:
+            schedule = self.sampler.schedule(flow_steps, guidance_rate)
+        # note (XXXXRT666): guidance asked of V5turbo doubles its rows, which then take two rounds.
+        count = self.sampler.max_rows // schedule.branches
+        mel = torch.zeros(len(lengths), MEL_CHANNELS, lengths[0], device=features.device)
+        for start in range(0, len(lengths), count):
+            rows = slice(start, start + count)
+            mel[rows, :, : lengths[start]] = self.sampler.synthesize(
+                schedule,
+                [self.voice(reference, schedule) for reference in references[rows]],
+                features[rows, :, : lengths[start]],
+                lengths=lengths[rows],
+                generators=generators[rows],
+                previous=previous,
+            )
+        return mel
+
+    def waveforms(self, mel: torch.Tensor, lengths: list[int]) -> torch.Tensor:
+        """Audio [batch, samples] of normalized mels [batch, 100, frames]."""
+        return self.vocoder(denormalize_mel(mel), None, padded_lengths(lengths, mel.device))[:, 0].float()
+
     @torch.inference_mode()
     def decode(
         self,
@@ -426,8 +498,9 @@ class SoVITSV5Synthesizer(SemanticCodec):
         guidance_rate: float,
         generators: list[torch.Generator | None],
         block_cache_config: BlockCacheConfig,
+        head: SentenceHead | None = None,
     ) -> list[torch.Tensor]:
-        """Decode each sentence with its voice and return 48 kHz float32 waveforms in input order."""
+        """Decode each sentence with its voice and return 48 kHz float32 waveforms in input order. With the head of the only sentence, just the audio after it."""
         assert len(semantic_ids) == len(phone_ids) == len(generators) == len(references)
         # note (XXXXRT666): sorting once keeps the active sentences contiguous as shorter rows finish their last flow chunk
         order = sorted(
@@ -435,50 +508,66 @@ class SoVITSV5Synthesizer(SemanticCodec):
             key=lambda i: semantic_ids[i].numel(),
             reverse=True,
         )
-        if shared_voice(references):
-            conditions = [self.condition(references[0])]
+        voices = [references[i] for i in order]
+        features, lengths = self.target_features(
+            [semantic_ids[i] for i in order], [phone_ids[i] for i in order], voices, speed=speed
+        )
+        synthesize = partial(
+            self.synthesize_mel,
+            references=voices,
+            flow_steps=flow_steps,
+            guidance_rate=guidance_rate,
+            generators=[generators[i] for i in order],
+            block_cache_config=block_cache_config,
+        )
+        if head is None:
+            waveforms = self.waveforms(synthesize(features, lengths=lengths), lengths)
+            return [
+                waveforms[row, : lengths[row] * self.samples_per_frame]
+                for row in sorted(range(len(order)), key=order.__getitem__)
+            ]
         else:
-            conditions = [self.condition(references[i]) for i in order]
-        timbre_embedding, conditioning = (torch.cat(parts) for parts in list(zip(*conditions))[:2])
-        batch = batch_content([semantic_ids[i] for i in order], [phone_ids[i] for i in order])
-        target_lengths = [
-            frames * V5_FEATURE_FRAME_STRIDE for frames in speed_adjusted_lengths(batch.content_lengths, speed)
-        ]
-        mel_lengths = padded_lengths(target_lengths, batch.semantic_ids.device)
-        target_features = self.content_features(batch, timbre_embedding, conditioning, speed, mel_lengths)
-        if self.sampler is not None:
-            schedule = self.sampler.schedule(flow_steps, guidance_rate)
-            # note (XXXXRT666): guidance asked of V5turbo doubles its rows, which then take two rounds.
-            count = self.sampler.max_rows // schedule.branches
-            mel = torch.zeros(len(order), MEL_CHANNELS, target_lengths[0], device=target_features.device)
-            for start in range(0, len(order), count):
-                rows = slice(start, start + count)
-                lengths = target_lengths[rows]
-                mel[rows, :, : lengths[0]] = self.sampler.synthesize(
-                    schedule,
-                    [self.voice(references[i], schedule) for i in order[rows]],
-                    target_features[rows, :, : lengths[0]],
-                    lengths=lengths,
-                    generators=[generators[i] for i in order[rows]],
-                )
-        else:
-            reference_features, reference_mel = (torch.cat(parts) for parts in list(zip(*conditions))[2:])
-            mel = synthesize_mel(
-                self.cfm,
-                reference_features,
-                target_features,
-                reference_mel,
-                flow_steps=flow_steps,
-                guidance_rate=guidance_rate,
-                target_lengths=target_lengths,
-                generators=[generators[i] for i in order],
-                block_cache_config=block_cache_config,
-            )
-        waveforms = self.vocoder(denormalize_mel(mel), None, mel_lengths).float()
-        return [
-            waveforms[row, 0, : target_lengths[row] * self.samples_per_frame]
-            for row in sorted(range(len(order)), key=order.__getitem__)
-        ]
+            start = head.frames.shape[-1]
+        tail = slice(start - ROLLING_TAIL_FRAMES, start)
+        rest = synthesize(
+            features[..., start:],
+            lengths=[lengths[0] - start],
+            previous=(features[..., tail], head.frames[..., tail]),
+        )
+        unplayed = head.continued(rest, GENERATOR_REACH_FRAMES)
+        played = GENERATOR_REACH_FRAMES * self.samples_per_frame
+        return [self.waveforms(unplayed, [unplayed.shape[-1]])[0, played:]]
+
+    @torch.inference_mode()
+    def decode_head(
+        self,
+        semantic_ids: torch.Tensor,
+        phone_ids: torch.Tensor,
+        reference: VoiceReference,
+        *,
+        flow_steps: int,
+        guidance_rate: float,
+        generator: torch.Generator | None,
+        block_cache_config: BlockCacheConfig,
+    ) -> tuple[torch.Tensor, SentenceHead]:
+        """The audio that the first tokens of a sentence settle, at speed 1, and what decode needs to go on from it."""
+        codes, phones, settled = head_content(semantic_ids, phone_ids, reference)
+        stride = SEMANTIC_FRAME_STRIDE * V5_FEATURE_FRAME_STRIDE
+        features, _ = self.target_features([codes], [phones], [reference], speed=1.0)
+        # note (XXXXRT666): the flow also looks ahead, so it gets the unsettled frames too.
+        features = features[..., settled.start * stride :]
+        mel = self.synthesize_mel(
+            features,
+            [reference],
+            lengths=[features.shape[-1]],
+            flow_steps=flow_steps,
+            guidance_rate=guidance_rate,
+            generators=[generator],
+            block_cache_config=block_cache_config,
+        )
+        frames = mel[..., : (settled.stop - settled.start) * stride]
+        head = SentenceHead(frames=frames, played=frames.shape[-1] - GENERATOR_REACH_FRAMES)
+        return self.waveforms(frames, [frames.shape[-1]])[0, : head.played * self.samples_per_frame], head
 
 
 class ContentFeatureGraph:

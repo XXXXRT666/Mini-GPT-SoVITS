@@ -74,7 +74,7 @@ curl -s http://127.0.0.1:8000/v1/audio/speech -H 'Content-Type: application/json
 
 默认开启分句，`input` 最多 30,000 个字符。`max_new_tokens` 限制整篇的语义 token 数，默认值也是上限，为 270,000，约合 3 小时语音。
 
-`ref_audio` 可以是服务器上的文件路径或 base64 编码的 `data:` URI，时长须为 3–10 秒。设置 `"stream": true` 后，每合成完一句就返回一段音频，默认为 WAV（文件头不含长度）；`"response_format": "pcm"` 返回 16 位 PCM，`"stream_format": "sse"` 以 server-sent events 返回。流式请求的结束原因、token 数或错误信息可在十分钟内通过 `GET /v1/audio/speech/{id}` 查询，`id` 见响应头 `x-speech-id`。
+`ref_audio` 可以是服务器上的文件路径或 base64 编码的 `data:` URI，时长须为 3–10 秒。设置 `"stream": true` 后，每合成完一句就返回一段音频（CUDA 服务空闲时，第一句的前 1 秒左右会先返回；估计后半句来不及接上时不提前），默认为 WAV（文件头不含长度）；`"response_format": "pcm"` 返回 16 位 PCM，`"stream_format": "sse"` 以 server-sent events 返回。流式请求的结束原因、token 数或错误信息可在十分钟内通过 `GET /v1/audio/speech/{id}` 查询，`id` 见响应头 `x-speech-id`。
 
 在 macOS 上，服务每次处理一个请求，默认最多再排队两个（`--max-queued-requests`），超出的返回 503。`ref_audio` 使用文件路径时，文件须在 `--allowed-local-media-path` 指定的目录下。语义模型默认使用 6 bit 量化，`--semantic-bits 16` 可改用 float16。
 

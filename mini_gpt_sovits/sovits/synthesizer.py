@@ -16,6 +16,8 @@ from mini_gpt_sovits import nn
 from mini_gpt_sovits.cuda_kernels.launcher import supports_cuda_kernels
 from mini_gpt_sovits.frontend.symbols import SYMBOLS
 from mini_gpt_sovits.sovits.config import (
+    HEAD_CONTEXT_TOKENS,
+    HEAD_UNSETTLED_TOKENS,
     SEMANTIC_FRAME_STRIDE,
     SoVITSConfig,
 )
@@ -47,6 +49,8 @@ TIMBRE_CACHE_BYTES = 1024 * 1024
 WAVEFORM_FRAME_CAPACITIES = (128, 192, 256, 320, 384, 448, 544)
 PRIOR_FRAME_CAPACITIES = (192, 320, 448, 544)
 PRIOR_ROW_CAPACITIES = (1, 4, 8, 16)
+# note (XXXXRT666): a sample depends on this many 50 Hz latent frames to each side, by the kernel sizes and dilations of the generator.
+GENERATOR_REACH_FRAMES = 11
 
 
 @dataclass(kw_only=True)
@@ -59,6 +63,32 @@ class VoiceReference:
     prompt_semantic_ids: torch.Tensor | None = None
     prompt_phone_ids: torch.Tensor | None = None
     mel: torch.Tensor | None = None
+
+
+@dataclass(kw_only=True)
+class SentenceHead:
+    """The start of a sentence decoded before its last tokens existed: the frames (v2 latent or V5 mel, [1, channels, frames]) that the rest goes on from, of which the listener has the first played ones as audio."""
+
+    frames: torch.Tensor
+    played: int
+
+    def continued(self, frames: torch.Tensor, reach: int) -> torch.Tensor:
+        """What the waveform generator needs for the unplayed audio, with reach played frames in front: this head's frames, then the given ones."""
+        return torch.cat((self.frames[..., self.played - reach :], frames), dim=-1)
+
+
+def head_content(
+    semantic_ids: torch.Tensor, phone_ids: torch.Tensor, reference: VoiceReference
+) -> tuple[torch.Tensor, torch.Tensor, slice]:
+    """The ids of a sentence's head behind the end of its reference, and which tokens of the result are settled ones of the head."""
+    prompt, prompt_phones = reference.prompt_semantic_ids, reference.prompt_phone_ids
+    assert prompt is not None and prompt_phones is not None
+    context = min(prompt.numel(), HEAD_CONTEXT_TOKENS)
+    context_phones = prompt_phones.numel() * context // max(prompt.numel(), 1)
+    codes = torch.cat((prompt[prompt.numel() - context :], semantic_ids))
+    # note (XXXXRT666): speech has fewer phones than semantic tokens, and a long sentence's other phones would not fit the graphs.
+    phones = torch.cat((prompt_phones[prompt_phones.numel() - context_phones :], phone_ids[: semantic_ids.numel()]))
+    return codes, phones, slice(context, codes.numel() - HEAD_UNSETTLED_TOKENS)
 
 
 def shared_voice(references: list[VoiceReference]) -> bool:
@@ -168,6 +198,7 @@ class SoVITSSynthesizer(SemanticCodec):
         self.prior_graphs: list[PriorGraph | PriorChainGraph] = []
         self.version = config.version
         self.sample_rate = config.sampling_rate
+        self.samples_per_frame = math.prod(config.upsample_rates)
         self.reference_cache = TensorLruCache[tuple[torch.Tensor, torch.Tensor, torch.Tensor]](
             max_bytes=TIMBRE_CACHE_BYTES
         )
@@ -283,8 +314,7 @@ class SoVITSSynthesizer(SemanticCodec):
         self.reference_cache.put(reference.key, condition)
         return condition
 
-    @torch.no_grad()
-    def decode(
+    def latents(
         self,
         semantic_ids: list[torch.Tensor],
         phone_ids: list[torch.Tensor],
@@ -293,8 +323,8 @@ class SoVITSSynthesizer(SemanticCodec):
         speed: float,
         noise_scale: float,
         generators: list[torch.Generator | None],
-    ) -> list[torch.Tensor]:
-        """Decode one waveform per sentence, broadcasting conditioning for a shared voice."""
+    ) -> tuple[torch.Tensor, torch.Tensor, list[int]]:
+        """The generator's input [batch, channels, frames], its style bias and the unpadded frame counts, broadcasting conditioning for a shared voice."""
         batch = batch_content(semantic_ids, phone_ids)
         assert len(references) == len(semantic_ids)
         if shared_voice(references):
@@ -334,14 +364,60 @@ class SoVITSSynthesizer(SemanticCodec):
                 flow_bias,
                 frame_mask(frame_lengths, mean.shape[-1]),
             )
-        generator_dtype = self.dec.conv_pre.weight.dtype
+        return latent, style_bias, frame_counts
+
+    def waveforms(self, latent: torch.Tensor, style_bias: torch.Tensor, frame_counts: list[int]) -> list[torch.Tensor]:
         waveform = self.dec(
-            latent.to(generator_dtype),
+            latent.to(self.dec.conv_pre.weight.dtype),
             style_bias,
-            frame_lengths,
+            padded_lengths(frame_counts, latent.device),
         )
-        samples_per_frame = math.prod(self.config.upsample_rates)
-        return [waveform[index, 0, : frames * samples_per_frame].float() for index, frames in enumerate(frame_counts)]
+        return [
+            waveform[index, 0, : frames * self.samples_per_frame].float() for index, frames in enumerate(frame_counts)
+        ]
+
+    @torch.no_grad()
+    def decode(
+        self,
+        semantic_ids: list[torch.Tensor],
+        phone_ids: list[torch.Tensor],
+        references: list[VoiceReference],
+        *,
+        speed: float,
+        noise_scale: float,
+        generators: list[torch.Generator | None],
+        head: SentenceHead | None = None,
+    ) -> list[torch.Tensor]:
+        """Decode one waveform per sentence. With the head of the only sentence, just the audio after it."""
+        latent, style_bias, frame_counts = self.latents(
+            semantic_ids, phone_ids, references, speed=speed, noise_scale=noise_scale, generators=generators
+        )
+        if head is None:
+            return self.waveforms(latent, style_bias, frame_counts)
+        else:
+            unplayed = head.continued(latent[..., head.frames.shape[-1] :], GENERATOR_REACH_FRAMES)
+        (waveform,) = self.waveforms(unplayed, style_bias, [unplayed.shape[-1]])
+        return [waveform[GENERATOR_REACH_FRAMES * self.samples_per_frame :]]
+
+    @torch.no_grad()
+    def decode_head(
+        self,
+        semantic_ids: torch.Tensor,
+        phone_ids: torch.Tensor,
+        reference: VoiceReference,
+        *,
+        noise_scale: float,
+        generator: torch.Generator | None,
+    ) -> tuple[torch.Tensor, SentenceHead]:
+        """The audio that the first tokens of a sentence settle, at speed 1, and what decode needs to go on from it."""
+        codes, phones, settled = head_content(semantic_ids, phone_ids, reference)
+        latent, style_bias, _ = self.latents(
+            [codes], [phones], [reference], speed=1.0, noise_scale=noise_scale, generators=[generator]
+        )
+        frames = latent[..., settled.start * SEMANTIC_FRAME_STRIDE : settled.stop * SEMANTIC_FRAME_STRIDE]
+        (waveform,) = self.waveforms(frames, style_bias, [frames.shape[-1]])
+        head = SentenceHead(frames=frames, played=frames.shape[-1] - GENERATOR_REACH_FRAMES)
+        return waveform[: head.played * self.samples_per_frame], head
 
 
 def prior_phone_capacity(frames: int) -> int:

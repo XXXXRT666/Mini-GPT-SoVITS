@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import queue
 import threading
+import time
 from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import nullcontext
@@ -30,6 +32,8 @@ from mini_gpt_sovits.platform import current_platform
 from mini_gpt_sovits.sovits.config import (
     CUDA_SENTENCE_BATCH_SIZES,
     DEFAULT_SENTENCE_BATCH_SIZE,
+    HEAD_MARGIN,
+    HEAD_WAITS,
     SMALL_GPU_BATCH_DIVISOR,
     SMALL_GPU_MEMORY,
     SoVITSConfig,
@@ -45,6 +49,7 @@ from mini_gpt_sovits.sovits_v5.synthesizer import (
     supports_v5_block_graphs,
 )
 from mini_gpt_sovits.state import GPTSoVITSState, SentenceStream
+from mini_gpt_sovits.t2s.runner import TextToSemanticState
 
 
 logger = logging.getLogger(__name__)
@@ -83,6 +88,22 @@ class VocoderSentence:
     reference: VoiceReference
     generator: torch.Generator | None
     waveform: torch.Tensor | None = None
+
+
+def voice_reference(state: GPTSoVITSState, device: torch.device) -> VoiceReference:
+    first = state.sentences[0]
+    return VoiceReference(
+        key=state.vocoder_reference_key if device.type == "cuda" else None,
+        spectrogram=state.reference_spectrogram,
+        speaker_embedding=state.speaker_embedding,
+        prompt_semantic_ids=first.prompt_semantic_ids,
+        prompt_phone_ids=first.phone_ids[: state.prompt_phone_count],
+        mel=state.reference_mel,
+    )
+
+
+def noise_generator(sentence: TextToSemanticState, device: torch.device) -> torch.Generator | None:
+    return None if sentence.seed is None else torch.Generator(device=device).manual_seed(sentence.seed)
 
 
 def longest_sentence(job: SpeechJob) -> int:
@@ -144,15 +165,7 @@ class VocoderRequest:
         self.finish_reason = progress.finish_reason
         self.prompt_tokens = progress.prompt_tokens
         self.rows: list[VocoderSentence] = []
-        first = state.sentences[0]
-        reference = VoiceReference(
-            key=state.vocoder_reference_key if device.type == "cuda" else None,
-            spectrogram=state.reference_spectrogram,
-            speaker_embedding=state.speaker_embedding,
-            prompt_semantic_ids=first.prompt_semantic_ids,
-            prompt_phone_ids=first.phone_ids[: state.prompt_phone_count],
-            mel=state.reference_mel,
-        )
+        reference = voice_reference(state, device)
         remaining = token_limit - progress.completion_tokens
         for sentence in state.sentences[progress.consumed_sentences : end_sentence]:
             codes = sentence.semantic_ids
@@ -173,9 +186,7 @@ class VocoderRequest:
                     semantic_ids=codes,
                     phone_ids=sentence.phone_ids[state.prompt_phone_count :],
                     reference=reference,
-                    generator=(
-                        None if sentence.seed is None else torch.Generator(device=device).manual_seed(sentence.seed)
-                    ),
+                    generator=noise_generator(sentence, device),
                 )
             )
         self.completion_tokens = token_limit - remaining
@@ -203,18 +214,6 @@ class VocoderRequest:
             waveforms.append(row.waveform)
         return waveforms
 
-    def trim(self, samples: np.ndarray, first_sentence_samples: int, sample_rate: int) -> np.ndarray:
-        """Drop the leading silence of the request's first audio."""
-        stream = self.state.stream
-        if samples.size and (stream is None or not stream.has_emitted_audio):
-            if stream is not None:
-                stream.has_emitted_audio = True
-            else:
-                pass
-            return samples[leading_silence_samples(samples[:first_sentence_samples], sample_rate) :]
-        else:
-            return samples
-
     def finish(self) -> None:
         self.job.sink.finish(
             prompt_tokens=self.prompt_tokens,
@@ -223,15 +222,11 @@ class VocoderRequest:
         )
 
 
-def host_pcm16(
-    requests: list[VocoderRequest],
-    waveforms: list[list[torch.Tensor]],
-    host_copy: HostAudioCopy | None,
-) -> list[tuple[np.ndarray, int]]:
+def host_pcm16(waveforms: list[list[torch.Tensor]], host_copy: HostAudioCopy | None) -> list[tuple[np.ndarray, int]]:
     """Each request's PCM16 samples and its first sentence's sample count; one cast and one host copy serve the batch."""
     counts = [sum(sentence.numel() for sentence in sentences) for sentences in waveforms]
     if not any(counts):
-        return [(np.zeros(0, dtype=np.int16), 0) for _ in requests]
+        return [(np.zeros(0, dtype=np.int16), 0) for _ in waveforms]
     else:
         flat = pcm16_samples(torch.cat([sentence.reshape(-1) for sentences in waveforms for sentence in sentences]))
     host = host_copy(flat) if host_copy is not None and flat.is_cuda else flat.cpu().numpy()
@@ -260,7 +255,7 @@ MATCHED_BATCHES = 2
 
 # note (XXXXRT666): a continue message carries the unfinished batch's generator and its jobs back through the queue.
 VocoderMessage = (
-    tuple[Literal["complete", "prefix"], SpeechJob]
+    tuple[Literal["complete", "prefix", "head"], SpeechJob]
     | tuple[Literal["continue"], tuple[Iterator[list[VocoderRequest] | None], list[SpeechJob]]]
 )
 
@@ -353,6 +348,10 @@ class Vocoder:
         self.inbox: queue.SimpleQueue[VocoderMessage | None] = queue.SimpleQueue()
         self.pending: deque[VocoderMessage | None] = deque()
         self.on_batch: Callable[[], None] = lambda: None
+        self.is_working = False
+        # note (XXXXRT666): nothing is known before the first stream, which therefore comes sentence by sentence.
+        self.longest_wait = math.inf
+        self.waits: deque[float] = deque(maxlen=HEAD_WAITS)
         self.thread = threading.Thread(target=self.loop, name="vocoder", daemon=True)
 
     def stream_context(self) -> torch.cuda.StreamContext | nullcontext[None]:
@@ -369,6 +368,18 @@ class Vocoder:
         """Whether enough requests wait to fill the next batches."""
         return self.use_cuda_batches and self.inbox.qsize() + len(self.pending) >= BACKLOG_BATCHES * self.batch_size
 
+    def is_idle(self) -> bool:
+        return not self.is_working and self.inbox.empty() and not self.pending
+
+    def rest_seconds(self, state: GPTSoVITSState) -> float:
+        """How long the rest of a stream's first sentence may take after its head, by the waits of recent streams."""
+        phones = state.sentences[0].phone_ids.numel() - state.prompt_phone_count
+        return self.longest_wait * phones * HEAD_MARGIN
+
+    def submit_head(self, job: SpeechJob) -> None:
+        """The stream holds the first semantic ids of its first sentence, which still decodes."""
+        self.inbox.put(("head", job))
+
     def submit_complete(self, job: SpeechJob) -> None:
         """All sentences of the request have their semantic ids."""
         self.inbox.put(("complete", job))
@@ -376,6 +387,58 @@ class Vocoder:
     def submit_prefix(self, job: SpeechJob) -> None:
         """More leading sentences of a streamed or pipelined request are ready."""
         self.inbox.put(("prefix", job))
+
+    def decode_head(self, job: SpeechJob) -> Iterator[list[VocoderRequest] | None]:
+        """Send the first audio of a stream from the head of its first sentence, and leave the head for the batch that decodes the rest. A head with too little speech in it is dropped, and the sentence comes whole."""
+        state = job.state
+        stream = state.stream
+        assert stream is not None and stream.head_semantic_ids is not None
+        codes = stream.head_semantic_ids
+        phones = state.sentences[0].phone_ids[state.prompt_phone_count :]
+        reference = voice_reference(state, self.device)
+        generator = noise_generator(state.sentences[0], self.device)
+        synthesizer = self.synthesizer
+        with self.stream_context(), torch.inference_mode():
+            if self.stream is not None:
+                assert state.stream_event is not None
+                self.stream.wait_event(state.stream_event)
+                codes.record_stream(self.stream)
+            else:
+                pass
+            if isinstance(synthesizer, SoVITSV5Synthesizer):
+                flow_steps = state.flow_steps or self.default_flow_steps
+                assert flow_steps is not None and state.guidance_rate is not None
+                waveform, head = synthesizer.decode_head(
+                    codes,
+                    phones,
+                    reference,
+                    flow_steps=flow_steps,
+                    guidance_rate=state.guidance_rate,
+                    generator=generator,
+                    block_cache_config=self.block_cache_config,
+                )
+            else:
+                assert state.noise_scale is not None
+                waveform, head = synthesizer.decode_head(
+                    codes, phones, reference, noise_scale=state.noise_scale, generator=generator
+                )
+            samples = self.stream_samples(stream, [waveform])
+        if samples.size >= self.rest_seconds(state) * self.sample_rate:
+            stream.head = head
+            stream.has_emitted_audio = True
+            job.sink.audio(samples, self.sample_rate)
+        else:
+            pass
+        stream.head_time = time.perf_counter()
+        yield []
+
+    def stream_samples(self, stream: SentenceStream, waveforms: list[torch.Tensor]) -> np.ndarray:
+        """The next audio of a stream, without the silence that its first audio starts with."""
+        ((samples, first),) = host_pcm16([waveforms], self.host_copy)
+        if samples.size and not stream.has_emitted_audio:
+            return samples[leading_silence_samples(samples[:first], self.sample_rate) :]
+        else:
+            return samples
 
     def batches(self, jobs: list[SpeechJob], *, prefix: bool = False) -> Iterator[list[VocoderRequest] | None]:
         """Decode the jobs in batches of sentences, yielding None between batches so other work can run, then the finished requests."""
@@ -389,6 +452,10 @@ class Vocoder:
             requests = [VocoderRequest(jobs[0], device, end_sentence=end_sentence)]
         else:
             requests = [VocoderRequest(job, device) for job in jobs]
+        if state.stream is not None:
+            head, state.stream.head = state.stream.head, None
+        else:
+            head = None
         flow_steps = state.flow_steps or self.default_flow_steps
         sentences = [row for request in requests for row in request.rows]
         batch_starts = range(0, len(sentences), self.batch_size)
@@ -434,6 +501,7 @@ class Vocoder:
                         guidance_rate=state.guidance_rate,
                         generators=[row.generator for row in batch],
                         block_cache_config=self.block_cache_config,
+                        head=head,
                     )
                 else:
                     assert state.noise_scale is not None
@@ -444,11 +512,20 @@ class Vocoder:
                         speed=state.speed,
                         noise_scale=state.noise_scale,
                         generators=[row.generator for row in batch],
+                        head=head,
                     )
                 if state.stream is not None and state.stream.emit_chunks:
                     request = requests[0]
-                    ((samples, first),) = host_pcm16([request], [decoded], self.host_copy)
-                    request.job.sink.audio(request.trim(samples, first, self.sample_rate), self.sample_rate)
+                    samples = self.stream_samples(state.stream, decoded)
+                    state.stream.has_emitted_audio = state.stream.has_emitted_audio or samples.size > 0
+                    request.job.sink.audio(samples, self.sample_rate)
+                    if state.stream.head_time is not None:
+                        phones = state.sentences[0].phone_ids.numel() - state.prompt_phone_count
+                        self.waits.append((time.perf_counter() - state.stream.head_time) / phones)
+                        self.longest_wait = max(self.waits)
+                        state.stream.head_time = None
+                    else:
+                        pass
                     # note (XXXXRT666): the CPU frontend holds the GIL for the rest of the document, so it waits until the first audio has been written out.
                     resume = state.resume_frontend
                     state.resume_frontend = None
@@ -466,26 +543,23 @@ class Vocoder:
         else:
             with self.stream_context():
                 waveforms = [request.take_waveforms() for request in requests]
-                audios = host_pcm16(
-                    [request for request, waves in zip(requests, waveforms, strict=True) if waves is not None],
-                    [waves for waves in waveforms if waves is not None],
-                    self.host_copy,
-                )
+                audios = host_pcm16([waves for waves in waveforms if waves is not None], self.host_copy)
             audio_iter = iter(audios)
             for request, waves in zip(requests, waveforms, strict=True):
                 if waves is not None:
                     samples, first = next(audio_iter)
-                    request.job.sink.audio(request.trim(samples, first, self.sample_rate), self.sample_rate)
+                    silence = leading_silence_samples(samples[:first], self.sample_rate)
+                    request.job.sink.audio(samples[silence:], self.sample_rate)
                 else:
                     pass
                 request.finish()
             yield requests
 
     def next_message(self) -> VocoderMessage | None:
-        if self.pending:
-            return self.pending.popleft()
-        else:
-            return self.inbox.get()
+        self.is_working = False
+        message = self.pending.popleft() if self.pending else self.inbox.get()
+        self.is_working = True
+        return message
 
     def collect(self, first: SpeechJob) -> list[SpeechJob]:
         """Batch the oldest request with the compatible ones whose sentences are closest in length, so that little of the batch is padding."""
@@ -546,6 +620,9 @@ class Vocoder:
                         pass
                     self.on_batch()
                     continue
+                elif kind == "head":
+                    jobs = [job]
+                    work = self.decode_head(job)
                 elif kind == "prefix":
                     jobs = [job]
                     work = self.batches(jobs, prefix=True)

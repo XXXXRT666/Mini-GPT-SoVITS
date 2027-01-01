@@ -18,6 +18,7 @@ import torch
 
 from mini_gpt_sovits.hf_config import GPTSoVITSConfig
 from mini_gpt_sovits.platform import current_platform
+from mini_gpt_sovits.sovits.config import HEAD_TOKENS
 from mini_gpt_sovits.t2s.decode_kernels import DECODE_BURST_STEPS
 from mini_gpt_sovits.t2s.kv_pool import KVPool, kv_memory_budget, pool_slot_count
 from mini_gpt_sovits.t2s.model import GPTSoVITSTextToSemanticModel
@@ -46,7 +47,7 @@ HOST_BUFFER_COUNT = 4
 
 @dataclass(eq=False, kw_only=True)
 class SentenceJob:
-    """One sentence row. slots are the KV slots it was given, prompt first; group is shared by the sentences of one request; holdable marks an independent single-sentence WAV request."""
+    """One sentence row. slots are the KV slots it was given, prompt first; group is shared by the sentences of one request; holdable marks an independent single-sentence WAV request. on_head runs once HEAD_TOKENS draws of an unfinished sentence are there."""
 
     state: TextToSemanticState
     max_new_tokens: int
@@ -55,6 +56,7 @@ class SentenceJob:
     streaming: bool
     on_finished: Callable[[SentenceJob], None]
     on_failed: Callable[[BaseException], None]
+    on_head: Callable[[SentenceJob], None] | None = None
     prompt_length: int = 0
     pool_row: int = -1
     kv_length: int = 0
@@ -425,6 +427,16 @@ class TextToSemanticEngine:
                     break
                 else:
                     pass
+            if job.on_head is not None and not job.done and len(job.outputs) >= HEAD_TOKENS:
+                on_head = job.on_head
+                job.on_head = None
+                on_head(job)
+            else:
+                pass
+
+    def semantic_ids_on_device(self, outputs: list[int]) -> torch.Tensor:
+        # note (XXXXRT666): a blocking upload here would also wait for the decode round already queued on this stream.
+        return torch.tensor(outputs, dtype=torch.int64).to(self.device, non_blocking=self.is_cuda)
 
     def close_row(self, job: SentenceJob) -> None:
         job.done = True
@@ -451,8 +463,7 @@ class TextToSemanticEngine:
             outputs = outputs[:-1]
         else:
             job.state.finish_reason = "length"
-        # note (XXXXRT666): a blocking upload here would also wait for the decode round already queued on this stream.
-        job.state.semantic_ids = torch.tensor(outputs, dtype=torch.int64).to(self.device, non_blocking=self.is_cuda)
+        job.state.semantic_ids = self.semantic_ids_on_device(outputs)
         # note (XXXXRT666): the row stays in running until nothing above can fail, so that fail_jobs finds it.
         self.release(job)
         job.on_finished(job)

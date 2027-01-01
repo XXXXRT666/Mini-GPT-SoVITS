@@ -846,12 +846,12 @@ class FlowSampler:
         *,
         lengths: list[int],
         generators: list[torch.Generator | None],
+        previous: tuple[torch.Tensor, torch.Tensor] | None = None,
     ) -> torch.Tensor:
-        """Normalized mel [rows, 100, frames] of target features [rows, 512, frames], sorted longest first."""
+        """Normalized mel [rows, 100, frames] of target features [rows, 512, frames], sorted longest first. previous holds the features and the mel of the TAIL_FRAMES before them."""
         rows, _, frames = features.shape
         assert features.shape[1] == TEXT_CHANNELS and rows * schedule.branches <= self.max_rows, features.shape
         mel = torch.zeros(rows, MEL_CHANNELS, frames, device=self.device)
-        previous: tuple[torch.Tensor, torch.Tensor] | None = None
         for start in range(0, frames, CHUNK_FRAMES):
             end = min(start + CHUNK_FRAMES, frames)
             counts = [min(length, end) - start for length in lengths if length > start]

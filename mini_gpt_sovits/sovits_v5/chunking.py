@@ -15,6 +15,13 @@ ROLLING_TAIL_FRAMES = 32
 NOISE_TEMPERATURE = 0.875
 
 
+def rolling_prompt(reference: torch.Tensor, made: torch.Tensor) -> torch.Tensor:
+    """The reference [batch, channels, frames] with its end replaced by the last frames before the next chunk."""
+    frames = reference.shape[-1]
+    tail_frames = min(ROLLING_TAIL_FRAMES, frames, made.shape[-1])
+    return torch.cat((reference[..., : frames - tail_frames], made[..., -tail_frames:]), dim=-1)
+
+
 def synthesize_mel(
     flow: ConditionalFlowMatching,
     reference_features: torch.Tensor,
@@ -26,10 +33,11 @@ def synthesize_mel(
     target_lengths: list[int],
     generators: list[torch.Generator | None],
     block_cache_config: BlockCacheConfig,
+    previous: tuple[torch.Tensor, torch.Tensor] | None = None,
 ) -> torch.Tensor:
     """Normalized mel [batch, mel, target frames] float32 for target_features [batch, 512, target frames].
 
-    Targets are sorted longest first. References have the same frame count and each row keeps its own rolling tail.
+    Targets are sorted longest first. References have the same frame count and each row keeps its own rolling tail. previous holds the features and the mel of earlier frames of the same sentences, which the targets go on from.
     """
     reference_frames = reference_mel.shape[-1]
     assert reference_frames == reference_features.shape[-1] and reference_frames > 0
@@ -38,6 +46,11 @@ def synthesize_mel(
     reference_mel = reference_mel.expand(batch, -1, -1)
     reference_features = reference_features.expand(batch, -1, -1)
     prompt_mel, prompt_features = reference_mel, reference_features
+    if previous is not None:
+        prompt_mel = rolling_prompt(reference_mel.float(), previous[1])
+        prompt_features = rolling_prompt(reference_features, previous[0])
+    else:
+        pass
     mel = reference_mel.new_zeros(batch, reference_mel.shape[1], frames)
     for start_frame in range(0, frames, chunk_frames):
         end_frame = min(start_frame + chunk_frames, frames)
@@ -63,20 +76,6 @@ def synthesize_mel(
         else:
             pass
         # note (XXXXRT666): later chunks keep the reference prompt but end it with this chunk's last frames
-        tail_frames = min(ROLLING_TAIL_FRAMES, reference_frames, generated_mel.shape[-1])
-        prefix_frames = reference_frames - tail_frames
-        prompt_mel = torch.cat(
-            (
-                reference_mel[:active, :, :prefix_frames].float(),
-                generated_mel[..., -tail_frames:],
-            ),
-            dim=-1,
-        )
-        prompt_features = torch.cat(
-            (
-                reference_features[:active, :, :prefix_frames],
-                target_chunk[..., -tail_frames:],
-            ),
-            dim=-1,
-        )
+        prompt_mel = rolling_prompt(reference_mel[:active].float(), generated_mel)
+        prompt_features = rolling_prompt(reference_features[:active], target_chunk)
     return mel
