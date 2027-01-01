@@ -24,9 +24,17 @@ from mini_gpt_sovits.cuda_kernels.launcher import (
     pack_fragments,
     supports_cuda_kernels,
 )
+from mini_gpt_sovits.hf_config import GPTSoVITSConfig
 from mini_gpt_sovits.sovits.conv import WarpTile, pack_tiles, pack_weight, upsampling_weight, warp_window
 from mini_gpt_sovits.sovits_v5 import dit, sampler
-from mini_gpt_sovits.t2s.decode_layers import MAX_DECODE_LAYER_ROWS, Layout, kernel_defines, layout
+from mini_gpt_sovits.t2s.decode_layers import (
+    MAX_DECODE_LAYER_ROWS,
+    Layout,
+    kernel_defines,
+    layout,
+    supports_decode_layers,
+)
+from mini_gpt_sovits.t2s.model import GPTSoVITSTextToSemanticModel
 
 
 @pytest.mark.parametrize(("stride", "size"), [(10, 16), (8, 16), (2, 2), (2, 8)])
@@ -280,3 +288,9 @@ def test_the_block_cache_samples_every_stride_th_frame_of_a_row(stride: int) -> 
     kept = kept.transpose(2, 3).reshape(frames, -1, width)[:, :frames]
     expected = torch.where(sampled[:, None] & sampled, 3.0, 1.0)
     assert torch.equal(kept.float(), expected[..., None].expand_as(kept))
+
+
+@pytest.mark.parametrize(("width", "expected"), [(1024, True), (768, False)])
+def test_the_row_kernels_need_the_bert_width_of_the_released_models(width: int, expected: bool) -> None:
+    config = GPTSoVITSConfig(num_hidden_layers=1, bert_feature_size=width)
+    assert supports_decode_layers(GPTSoVITSTextToSemanticModel(config).half()) is expected

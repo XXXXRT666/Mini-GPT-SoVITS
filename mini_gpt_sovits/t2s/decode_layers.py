@@ -17,7 +17,7 @@ from mini_gpt_sovits.t2s.kv_pool import KVPool
 from mini_gpt_sovits.t2s.model import GPTSoVITSTextToSemanticModel
 
 
-HEADS, HEAD_DIM, WIDTH, HIDDEN_UNITS = 16, 32, 512, 2048
+HEADS, HEAD_DIM, WIDTH, HIDDEN_UNITS, BERT_FEATURES = 16, 32, 512, 2048, 1024
 LOGIT_TILE = 128
 GROUP_ROWS = 8
 TABLE_HEAD = 8  # HEAD of decode.cu
@@ -95,11 +95,12 @@ def kernel_defines(rows: int, cut: Layout) -> tuple[str, ...]:
 
 
 def supports_decode_layers(model: GPTSoVITSTextToSemanticModel) -> bool:
-    """decode.cu has the shape of the released models built in."""
+    """decode.cu and rows.cu have the shape of the released models built in."""
     config = model.config
     return (
         (config.num_attention_heads, config.head_dim, config.hidden_size) == (HEADS, HEAD_DIM, WIDTH)
         and model.layers[0].up_projection.out_features == HIDDEN_UNITS
+        and model.bert_projection.in_features == BERT_FEATURES
         and model.position_table.dtype == torch.float16
     )
 
