@@ -194,6 +194,8 @@ class SoVITSV5Synthesizer(SemanticCodec):
         vocoder_weights = load_file(directory / "vocoder" / "model.safetensors", device=str(device))
         weights.update({f"vocoder.{name}": tensor for name, tensor in vocoder_weights.items()})
         model.load_state_dict(weights)
+        # note (XXXXRT666): the model holds copies, and a 6 GB GPU needs this memory for the graphs.
+        del weights, vocoder_weights
         model.cfm.to(dtype=dtype)
         use_graphs = supports_v5_block_graphs(device, dtype)
         if use_graphs:
