@@ -2,9 +2,9 @@
 
 [English](README.md) | 简体中文
 
-Mini-GPT-SoVITS 是一个轻量、高性能的 [GPT-SoVITS](https://github.com/bilibili/GPT-SoVITS) 推理服务，支持 Linux 和 Windows 上的 NVIDIA GPU 以及 Apple Silicon Mac。在 NVIDIA GPU 上使用 PyTorch 和自行编写的 CUDA Kernel；在 macOS 上是基于 [MLX](https://github.com/ml-explore/mlx) 的 C++ 程序，运行时不依赖 Python。
+Mini-GPT-SoVITS 是一个轻量、高性能的 [GPT-SoVITS](https://github.com/bilibili/GPT-SoVITS) 推理服务，支持 Linux 和 Windows 上的 NVIDIA GPU 以及 Apple Silicon Mac。在 NVIDIA GPU 上使用 PyTorch 和基于 [CUTLASS](https://github.com/NVIDIA/cutlass) 编写的 CUDA Kernel，在 macOS 上使用 C++ 和 [MLX](https://github.com/ml-explore/mlx)。
 
-在单张 H200 上，128 并发时每秒可生成 **289.7–1,510.6 秒**音频（整句 WAV，因模型而异）。单请求流式合成时，短句首包为 **23.8–39.5 ms**，生成一万字中文长文（约 40.5 分钟音频）需要 **1.35–7.56 秒**。详见[性能测试](#性能测试)。
+在单张 H200 上，128 并发时每秒可生成 **289.7–1,510.6 秒**音频（整句 WAV，因模型而异）。单条请求的 GPT 解码速度为 **6,510 token/s**，流式合成短句的首包为 **23.8–39.5 ms**，生成一万字中文长文（约 40.5 分钟音频）需要 **1.35–7.56 秒**。详见[性能测试](#性能测试)。
 
 本项目移植自 [SGLang-Omni](https://github.com/sgl-project/sglang-omni) 中的 [GPT-SoVITS 支持](https://sgl-project.github.io/sglang-omni/cookbook/gpt_sovits.html)，并移除了对 SGLang 的依赖。
 
@@ -17,13 +17,15 @@ Mini-GPT-SoVITS 是一个轻量、高性能的 [GPT-SoVITS](https://github.com/b
 | `XXXXRT/GPT-SoVITS-v5turbo` | 48 kHz | [Hugging Face](https://huggingface.co/XXXXRT/GPT-SoVITS-v5turbo) · [ModelScope](https://modelscope.cn/models/XXXXRT/GPT-SoVITS-v5turbo) |
 | `XXXXRT/GPT-SoVITS-v5dev` | 48 kHz | [Hugging Face](https://huggingface.co/XXXXRT/GPT-SoVITS-v5dev) · [ModelScope](https://modelscope.cn/models/XXXXRT/GPT-SoVITS-v5dev) |
 
-Hugging Face 与 ModelScope 上的文件完全相同；加上 `--hub modelscope` 即从 ModelScope 下载。
+默认从 Hugging Face 下载，加上 `--hub modelscope` 则从 ModelScope 下载。
 
 ## 安装
 
-要求 Python 3.15 及以上版本：本项目使用 PEP 810 的 `lazy import` 语句延迟导入可选依赖。
+需要 Python 3.15 或更高版本。
 
 ### Linux 和 Windows
+
+NVIDIA 驱动需支持 CUDA 13.0 或更高版本。在 Windows 上还需先安装 Microsoft C++ Build Tools 和 CMake，用于编译 `jieba_fast` 和 `opencc`。
 
 首先安装 FFmpeg 共享库，可通过 `apt install ffmpeg` 或 `conda install -c conda-forge ffmpeg` 安装，也可下载 FFmpeg 9 的共享库构建：[Windows](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-gpl-shared-9.1.zip)（将其中的 `bin` 目录加入 `PATH`）、[Linux](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-linux64-gpl-shared-9.1.tar.xz)（将其中的 `lib` 目录加入 `LD_LIBRARY_PATH`）。然后使用 [uv](https://docs.astral.sh/uv/) 安装本项目：
 
@@ -31,15 +33,21 @@ Hugging Face 与 ModelScope 上的文件完全相同；加上 `--hub modelscope`
 uv pip install -e .
 ```
 
-uv 将安装 PyTorch 的 CUDA 13.2 版本，要求 NVIDIA 驱动支持 CUDA 13.0 及以上版本。安装时还会从本仓库的 Release 下载编译好的 CUDA Kernel（1.3 MB）。
-
-`jieba_fast` 与 `opencc` 需从源码编译，因此在 Windows 上需预先安装 Microsoft C++ Build Tools 和 CMake。
-
-在 Linux 上使用 SM8x 和 SM90 GPU 时，可安装 `fa3` 扩展，为 BERT 启用 FlashAttention-3；停用 CUDA Kernel 时，V5 的 flow 模型也会使用它。该扩展使用 PyTorch 的 flash-attn-3 wheel：
+在 Linux 上，RTX 30、40 系以及 A100、H100、H200 还可以安装 `fa3`，为 BERT 启用 FlashAttention-3：
 
 ```bash
 uv pip install -e ".[fa3]"
 ```
+
+#### 编译 CUDA Kernel
+
+RTX 30、40、50 系以及 A100、H100、H200 会使用 CUDA Kernel，安装时会自动下载编译好的版本，通常不需要自己编译。如果下载失败，或者修改过 `.cu` 文件，可以在安装后手动编译：
+
+```bash
+python packaging/compile_kernels.py
+```
+
+该命令会先尝试下载，再用 PyTorch 自带的编译器编译缺少的 Kernel，不需要 CUDA Toolkit。不手动编译也可以，服务会在首次用到时自动编译。
 
 ### macOS（Apple Silicon）
 
@@ -50,7 +58,7 @@ uv pip install -e ".[fa3]"
 uv pip install -e .
 ```
 
-`native/build.sh` 首先编译固定版本的 MLX 并应用 `native/scripts/mlx-patches` 中的补丁，然后将 `gpt_sovits_server` 与中文词典编译至 `native/out`。首次编译需要数分钟。在 macOS 上，`uv pip install` 仅安装用于下载模型的 Hugging Face 与 ModelScope 客户端。
+首次编译需要几分钟。
 
 ## 启动服务
 
@@ -64,11 +72,11 @@ curl -s http://127.0.0.1:8000/v1/audio/speech -H 'Content-Type: application/json
   -o out.wav
 ```
 
-默认开启分句，`input` 最多接受 30,000 个字符，标点和换行也计入长度。`max_new_tokens` 控制整篇共享的语义 token 预算，取值范围为 1 到 270,000，默认值为 270,000。按每秒 25 个语义 token 计算，默认预算在正常语速下约对应 3 小时语音。每段仍有独立的长度限制。
+默认开启分句，`input` 最多 30,000 个字符。`max_new_tokens` 限制整篇的语义 token 数，默认值也是上限，为 270,000，约合 3 小时语音。
 
-`ref_audio` 可以是服务器上的文件路径或 base64 编码的 `data:` URI，时长须为 3–10 秒。设置 `"stream": true` 后，每句合成完成即返回：默认格式为不含长度信息的 WAV 头加 16 位 PCM；设置 `"response_format": "pcm"` 时返回原始 PCM；设置 `"stream_format": "sse"` 时以 server-sent events 返回。响应头 `x-speech-id` 为本次请求的 ID；流式请求的结果（结束原因与 token 数，或错误信息）可通过 `GET /v1/audio/speech/{id}` 查询，保留十分钟。
+`ref_audio` 可以是服务器上的文件路径或 base64 编码的 `data:` URI，时长须为 3–10 秒。设置 `"stream": true` 后，每合成完一句就返回一段音频，默认为 WAV（文件头不含长度）；`"response_format": "pcm"` 返回 16 位 PCM，`"stream_format": "sse"` 以 server-sent events 返回。流式请求的结束原因、token 数或错误信息可在十分钟内通过 `GET /v1/audio/speech/{id}` 查询，`id` 见响应头 `x-speech-id`。
 
-在 macOS 上，服务每次处理一个请求，排队上限为两个（`--max-queued-requests`），超出的请求返回 503。`ref_audio` 仅能引用 `--allowed-local-media-path` 目录下的文件。`--semantic-bits 16` 使文本到语义模型以 float16 运行，而非 6 bit 量化；`--native-server` 或环境变量 `MINI_GPT_SOVITS_NATIVE_SERVER` 可指定在其他位置编译的运行时。
+在 macOS 上，服务每次处理一个请求，默认最多再排队两个（`--max-queued-requests`），超出的返回 503。`ref_audio` 使用文件路径时，文件须在 `--allowed-local-media-path` 指定的目录下。语义模型默认使用 6 bit 量化，`--semantic-bits 16` 可改用 float16。
 
 ## 网页
 
@@ -76,7 +84,7 @@ curl -s http://127.0.0.1:8000/v1/audio/speech -H 'Content-Type: application/json
 mini-gpt-sovits --model XXXXRT/GPT-SoVITS-v2ProPlus --port 8000 --webui
 ```
 
-启用 `--webui` 后，服务会在 `http://127.0.0.1:8000/` 提供网页界面，Linux、Windows 和 macOS 上功能一致。上传、录制或拖入一段 3–10 秒的参考音频，并填写其对应文本与待合成文本，音频将在生成过程中同步播放，可随时暂停或拖动进度。每条结果均显示耗时与随机种子，并支持下载 WAV。网页仅与提供它的服务通信，设置保存在浏览器本地。
+启动后打开 `http://127.0.0.1:8000/`，上传、录制或拖入一段 3–10 秒的参考音频，填写它的文本和要合成的文本，即可边生成边播放，并下载 WAV。
 
 ## 使用自定义权重
 
@@ -85,17 +93,31 @@ mini-gpt-sovits convert --gpt GPT_weights_v2ProPlus/my-voice-e15.ckpt --sovits S
 mini-gpt-sovits --model my-voice
 ```
 
-`convert` 读取原版 GPT-SoVITS 训练生成的文件：文本到语义模型的 `.ckpt`、SoVITS 的 `.pth`，或二者同时提供；未提供的部分使用官方发布的模型。微调得到的 `.pth` 中记录了模型版本（v2Pro、v2ProPlus、v5dev 或 v5turbo）；官方发布的文件或较早版本的文件需通过 `--version` 指定版本。V5 的 LoRA 微调权重会合并到官方发布的 V5 权重中。其余组件（BERT、HuBERT、G2PW、前端数据表、说话人验证模型及 V5 声码器）从官方发布的模型硬链接或复制，因此转换得到的目录是完整的，可在所有平台上直接加载。以复制方式生成的目录约占 1.7 GB；与下载缓存位于同一磁盘时，占用空间仅略大于转换后的权重。读取文件时不会执行其中的 pickle 代码，与官方模型结构不一致的文件将被拒绝。转换在 CPU 上完成；在 macOS 上需先通过 `uv pip install -e ".[convert]"` 安装 PyTorch。
+`convert` 读取原版 GPT-SoVITS 训练得到的 GPT `.ckpt` 和 SoVITS `.pth`。可以只提供其中一个，另一个使用官方模型。微调得到的 `.pth` 会自动识别版本（v2Pro、v2ProPlus、v5dev 或 v5turbo），官方发布的文件或较早版本的文件需用 `--version` 指定。V5 的 LoRA 权重会合并到官方模型中。转换结果可在所有平台上使用。在 macOS 上转换前，需先通过 `uv pip install -e ".[convert]"` 安装 PyTorch。
 
 ## 性能测试
 
-C 表示单卡上的并发请求数。吞吐（×）是每秒生成的音频秒数。TTFT 从发出请求计到收到第一段非空音频，完整响应计到收完音频。RTF 为总耗时除以音频时长。
+C 表示单卡上的并发请求数。吞吐（×）是每秒生成的音频秒数。TTFT 从发出请求计到收到第一段音频，完整响应计到收完音频。RTF 为总耗时除以音频时长。
 
-以下 NVIDIA 结果均为单卡实测，压测客户端与服务运行在同一台机器上。[测试环境与复现脚本](benchmarks/README.md)
+NVIDIA 结果均为单卡实测，详见[测试环境与复现脚本](benchmarks/README.md)。
 
-- **固定参考**使用 [SeedTTS 中文集](https://huggingface.co/datasets/zhaochenyang20/seed-tts-eval/tree/main/zh) 的 2,020 句，复用一段 5.616 秒的参考音频。默认 32 行，每档预热 5 秒，统计随后 25 秒内完成的请求。整句 WAV 单独测，流式吞吐和首包来自同一轮 PCM 请求。
-- **单请求流式**使用相同的固定参考和 128 行，依次测短句、1,000 字和 10,000 字的合成文本。表中耗时为中位数。
-- **新参考**使用默认 32 行，每条请求更换参考音频和转写。每档合并两轮结果，计入收尾。C128 单独重启服务，每轮测 512 条。
+- **固定参考**：合成 [SeedTTS 中文集](https://huggingface.co/datasets/zhaochenyang20/seed-tts-eval/tree/main/zh) 的 2,020 句，复用一段 5.616 秒的参考音频，`--max-rows` 为默认的 32。
+- **单请求流式**：使用同一段参考音频，`--max-rows` 为 128，测短句、1,000 字和 10,000 字文本，耗时取中位数。
+- **新参考**：每条请求更换参考音频和转写，`--max-rows` 为默认的 32。
+
+### GPT 单条速度
+
+四个模型使用同一个 GPT。下表为单独合成一句话（prompt 235 token，解码约 185 token）时的速度，25 个 token 对应 1 秒音频。6 GB 的 RTX 3050 和 2060 使用 `--max-rows 8 --vocoder-batch-size 4`。
+
+| 显卡 | Prefill TPS | Decode TPS |
+|:---|---:|---:|
+| H200 | 202,000 | 6,510 |
+| RTX 5090 | 150,000 | 7,430 |
+| RTX 4090 | 198,000 | 3,350 |
+| RTX 5060 Ti | 99,600 | 2,360 |
+| RTX 4060 Ti | 101,000 | 1,370 |
+| RTX 3050 | 34,600 | 765 |
+| RTX 2060 | 31,300 | 336 |
 
 ### H200
 
@@ -135,9 +157,6 @@ C 表示单卡上的并发请求数。吞吐（×）是每秒生成的音频秒�
 | V5turbo | 29.9 | 49.7 | 0.364 | 54.8 | 2.79 | 0.00115 |
 | V5dev | 39.5 | 75.4 | 0.849 | 79.8 | 7.56 | 0.00311 |
 
-<details>
-<summary>每条请求使用新的参考音频</summary>
-
 **新参考流式吞吐 (×)**
 
 | 模型 | C1 | C8 | C16 | C32 | C64 | C128 |
@@ -164,8 +183,6 @@ C 表示单卡上的并发请求数。吞吐（×）是每秒生成的音频秒�
 | V2 ProPlus | 45.4 | 131.4 | 201.5 | 392.5 | 796.8 | 1631.4 |
 | V5turbo | 54.9 | 196.9 | 365.2 | 607.3 | 1079.4 | 2098.2 |
 | V5dev | 76.9 | 401.5 | 790.7 | 1382.4 | 2304.1 | 4554.3 |
-
-</details>
 
 **整句 WAV 延迟与资源占用**
 
@@ -217,9 +234,6 @@ C 表示单卡上的并发请求数。吞吐（×）是每秒生成的音频秒�
 | V5turbo | 37.2 | 59.7 | 0.509 | 61.8 | 4.32 | 0.00178 |
 | V5dev | 56.3 | 100.6 | 1.327 | 103.2 | 12.42 | 0.00510 |
 
-<details>
-<summary>每条请求使用新的参考音频</summary>
-
 **新参考流式吞吐 (×)**
 
 | 模型 | C1 | C8 | C16 | C32 | C64 | C128 |
@@ -246,8 +260,6 @@ C 表示单卡上的并发请求数。吞吐（×）是每秒生成的音频秒�
 | V2 ProPlus | 48.7 | 126.6 | 190.3 | 372.8 | 746.0 | 1532.1 |
 | V5turbo | 61.1 | 228.0 | 421.3 | 749.3 | 1134.3 | 2207.4 |
 | V5dev | 97.3 | 549.4 | 1099.0 | 1941.9 | 3171.6 | 6328.0 |
-
-</details>
 
 **整句 WAV 延迟与资源占用**
 
@@ -299,9 +311,6 @@ C 表示单卡上的并发请求数。吞吐（×）是每秒生成的音频秒�
 | V5turbo | 49.0 | 85.4 | 0.711 | 87.4 | 5.78 | 0.00238 |
 | V5dev | 69.5 | 129.9 | 1.748 | 132.5 | 16.11 | 0.00662 |
 
-<details>
-<summary>每条请求使用新的参考音频</summary>
-
 **新参考流式吞吐 (×)**
 
 | 模型 | C1 | C8 | C16 | C32 | C64 | C128 |
@@ -328,8 +337,6 @@ C 表示单卡上的并发请求数。吞吐（×）是每秒生成的音频秒�
 | V2 ProPlus | 63.8 | 155.0 | 249.7 | 455.7 | 879.0 | 1869.8 |
 | V5turbo | 75.2 | 259.1 | 503.6 | 837.0 | 1371.7 | 2713.7 |
 | V5dev | 120.2 | 673.0 | 1383.7 | 2432.4 | 4080.1 | 7946.4 |
-
-</details>
 
 **整句 WAV 延迟与资源占用**
 
@@ -381,9 +388,6 @@ C 表示单卡上的并发请求数。吞吐（×）是每秒生成的音频秒�
 | V5turbo | 79.3 | 136.5 | 1.742 | 139.5 | 16.32 | 0.00670 |
 | V5dev | 141.2 | 243.3 | 5.149 | 246.3 | 51.03 | 0.02096 |
 
-<details>
-<summary>每条请求使用新的参考音频</summary>
-
 **新参考流式吞吐 (×)**
 
 | 模型 | C1 | C8 | C16 | C32 | C64 | C128 |
@@ -410,8 +414,6 @@ C 表示单卡上的并发请求数。吞吐（×）是每秒生成的音频秒�
 | V2 ProPlus | 103.9 | 351.0 | 620.9 | 1245.6 | 2447.0 | 5031.4 |
 | V5turbo | 130.8 | 528.1 | 1004.1 | 2003.3 | 3282.7 | 6701.8 |
 | V5dev | 265.8 | 1632.5 | 3404.7 | 6084.0 | 11123.7 | 21695.5 |
-
-</details>
 
 **整句 WAV 延迟与资源占用**
 
@@ -463,9 +465,6 @@ C 表示单卡上的并发请求数。吞吐（×）是每秒生成的音频秒�
 | V5turbo | 110.8 | 191.9 | 2.188 | 196.7 | 19.94 | 0.00819 |
 | V5dev | 174.5 | 307.5 | 6.018 | 314.5 | 58.29 | 0.02394 |
 
-<details>
-<summary>每条请求使用新的参考音频</summary>
-
 **新参考流式吞吐 (×)**
 
 | 模型 | C1 | C8 | C16 | C32 | C64 | C128 |
@@ -492,8 +491,6 @@ C 表示单卡上的并发请求数。吞吐（×）是每秒生成的音频秒�
 | V2 ProPlus | 149.7 | 416.4 | 725.2 | 1417.9 | 2757.8 | 5780.6 |
 | V5turbo | 175.3 | 623.7 | 1181.7 | 2360.9 | 3925.5 | 7952.3 |
 | V5dev | 323.1 | 1885.0 | 3939.9 | 6857.1 | 12844.8 | 25638.3 |
-
-</details>
 
 **整句 WAV 延迟与资源占用**
 
@@ -532,8 +529,8 @@ C 表示单卡上的并发请求数。吞吐（×）是每秒生成的音频秒�
 
 ## 其他说明
 
-- `--max-rows` 设置同时解码的句子数，默认 32。这些句子共用一块 KV 缓存，放不下的句子会排队。每个 token 占 48 KB，32 行共 2.3 GiB，行数更多时最多 6 GiB，显存不足时会自动减小。也可以用 `--kv-cache-tokens` 直接指定缓存能放多少个 token。
-- 若 Triton 编译失败，可设置 `MINI_GPT_SOVITS_DISABLE_TRITON=1` 改用纯 PyTorch 实现，但速度会下降数倍。
-- 启动前设置 `MINI_GPT_SOVITS_DISABLE_VARLEN=1`，原本使用变长注意力的部分会改用带掩码的 PyTorch SDPA，CUDA Graph 保持开启。要让语义解码器使用 SDPA 和 CUDA Graph，还需设置 `MINI_GPT_SOVITS_DISABLE_TRITON=1`。
-- 在 RTX 30、40、50 系以及 A100、H100、H200 上，T2S 模型的大部分计算以及所有 SoVITS 模型使用 `mini_gpt_sovits/cuda_kernels` 中的 CUDA Kernel。这些 Kernel 基于 [CUTLASS](https://github.com/NVIDIA/cutlass) 编写。B200 和 B300 也会使用，但还没有实测。安装时会下载编译好的 Kernel；如果下载失败，或者修改过 `.cu` 文件，服务会在用到时用 PyTorch 自带的编译器编译缺少的 Kernel，需先下载 44 MB 的头文件，编译在 8 个 CPU 核上约需 10–20 秒。如果想在安装时编译，请先装好 PyTorch 和 setuptools，再加上 `--no-build-isolation`。若编译或加载失败，可设置 `MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS=1` 改用 Triton 实现，其他显卡默认使用该实现。`python packaging/compile_kernels.py` 可提前编译所有显卡的 Kernel。`python packaging/tune_kernels.py` 可在当前显卡上测量两种实现的耗时。
-- 通过 `uv pip install -e ".[test]"` 安装测试依赖后运行 `pytest`，即可执行 CPU 单元测试；在 macOS 上仅执行启动器相关测试。
+- `--max-rows` 设置同时解码的句子数，默认 32，超出的句子会排队。KV 缓存在 32 行时为 2.3 GiB，行数更多时最多 6 GiB，显存不足时会自动减小。也可以用 `--kv-cache-tokens` 指定缓存的 token 数，每个 token 占 48 KB。
+- CUDA Kernel 编译或加载失败时，可设置 `MINI_GPT_SOVITS_DISABLE_CUDA_KERNELS=1` 改用 Triton。
+- Triton 编译失败时，可设置 `MINI_GPT_SOVITS_DISABLE_TRITON=1` 改用纯 PyTorch，速度会慢数倍。
+- 设置 `MINI_GPT_SOVITS_DISABLE_VARLEN=1` 可停用变长注意力，改用带掩码的 PyTorch SDPA。
+- 运行单元测试：先执行 `uv pip install -e ".[test]"`，再执行 `pytest`。
