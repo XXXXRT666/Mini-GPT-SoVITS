@@ -120,3 +120,31 @@ def test_invalid_transcript_leaves_requests_to_individual_processing() -> None:
     processor.encode_texts = encode
     assert processor.encode_waiting(requests) == [None, None]
     assert calls == [["参考。", "仮名かな。"]]
+
+
+def test_requests_fail_when_the_engine_has_stopped() -> None:
+    engine: Any = object.__new__(TextToSemanticEngine)
+    engine.is_cuda, engine.stream, engine.device = False, None, "cpu"
+    engine.inbox, engine.failure = queue.SimpleQueue(), None
+    failed: list[str] = []
+
+    def row(name: str) -> SimpleNamespace:
+        return SimpleNamespace(group=name, on_failed=lambda error: failed.append(f"{name}: {error}"))
+
+    engine.running = [row("document"), row("document"), row("short")]
+    engine.waiting = deque([row("waiting")])
+    engine.pending = deque()
+    engine.should_rest = lambda: False
+
+    def admit() -> bool:
+        engine.inbox.put(([row("later"), row("later")], None))
+        engine.inbox.put(None)
+        raise RuntimeError("out of memory")
+
+    engine.admit = admit
+    engine.take_inbox = lambda *, block: True
+    engine.drop_aborted = lambda: None
+    with pytest.raises(RuntimeError, match="out of memory"):
+        engine.loop()
+    assert isinstance(engine.failure, RuntimeError)
+    assert failed == [f"{name}: out of memory" for name in ("document", "short", "waiting", "later")]

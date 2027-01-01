@@ -54,6 +54,7 @@ class SentenceJob:
     holdable: bool
     streaming: bool
     on_finished: Callable[[SentenceJob], None]
+    on_failed: Callable[[BaseException], None]
     prompt_length: int = 0
     pool_row: int = -1
     kv_length: int = 0
@@ -197,7 +198,21 @@ class TextToSemanticEngine:
         except BaseException as error:
             self.failure = error
             logger.exception("The text-to-semantic engine stopped")
+            self.fail_jobs(error)
             raise
+
+    def fail_jobs(self, error: BaseException) -> None:
+        """Report the error to the requests in the engine, then to each one that still arrives, so that none waits for an engine that stopped."""
+        jobs = [*self.running, *self.waiting]
+        while True:
+            # note (XXXXRT666): the sentences of one request share its group and report once.
+            for job in {id(job.group): job for job in jobs}.values():
+                job.on_failed(error)
+            item = self.inbox.get()
+            if item is None:
+                break
+            else:
+                jobs = item[0]
 
     def should_rest(self) -> bool:
         """Sentences finished now would only queue, and decoding them in small batches would take GPU time from the vocoder; rows gather until it catches up, unless a listener waits for one of them."""
@@ -430,7 +445,6 @@ class TextToSemanticEngine:
         self.running.remove(job)
 
     def finish(self, job: SentenceJob) -> None:
-        self.release(job)
         outputs = job.outputs
         if outputs and outputs[-1] == self.eos_token_id:
             job.state.finish_reason = "stop"
@@ -439,4 +453,6 @@ class TextToSemanticEngine:
             job.state.finish_reason = "length"
         # note (XXXXRT666): a blocking upload here would also wait for the decode round already queued on this stream.
         job.state.semantic_ids = torch.tensor(outputs, dtype=torch.int64).to(self.device, non_blocking=self.is_cuda)
+        # note (XXXXRT666): the row stays in running until nothing above can fail, so that fail_jobs finds it.
+        self.release(job)
         job.on_finished(job)

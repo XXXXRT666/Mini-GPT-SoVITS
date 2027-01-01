@@ -163,7 +163,7 @@ def create_app(pipeline: Pipeline) -> FastAPI:
 
     @app.get("/health")
     async def health() -> Response:
-        return Response(status_code=200 if ready.is_set() else 503)
+        return Response(status_code=200 if ready.is_set() and pipeline.engine.failure is None else 503)
 
     @app.get("/v1/audio/speech/{speech_id}")
     async def speech_outcome(speech_id: str) -> JSONResponse:

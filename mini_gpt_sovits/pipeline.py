@@ -289,6 +289,7 @@ class Pipeline:
                         ),
                         streaming=item.request.stream,
                         on_finished=partial(self.sentence_finished, job),
+                        on_failed=item.sink.fail,
                     )
                 )
         self.engine.submit(jobs, ready)
