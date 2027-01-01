@@ -30,6 +30,8 @@ from mini_gpt_sovits.platform import current_platform
 from mini_gpt_sovits.sovits.config import (
     CUDA_SENTENCE_BATCH_SIZES,
     DEFAULT_SENTENCE_BATCH_SIZE,
+    SMALL_GPU_BATCH_DIVISOR,
+    SMALL_GPU_MEMORY,
     SoVITSConfig,
 )
 from mini_gpt_sovits.sovits.synthesizer import SoVITSSynthesizer, VoiceReference
@@ -305,6 +307,10 @@ class Vocoder:
             self.batch_size = max_batch_size
         elif self.use_cuda_batches:
             self.batch_size = CUDA_SENTENCE_BATCH_SIZES.get(sovits_config.version, DEFAULT_SENTENCE_BATCH_SIZE)
+            if torch.cuda.get_device_properties(device).total_memory < SMALL_GPU_MEMORY:
+                self.batch_size //= SMALL_GPU_BATCH_DIVISOR
+            else:
+                pass
         else:
             self.batch_size = DEFAULT_SENTENCE_BATCH_SIZE
         if self.use_cuda_batches:

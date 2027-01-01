@@ -20,6 +20,9 @@ CUDA_SENTENCE_BATCH_SIZES: dict[SoVITSVersion, int] = {
     "v5turbo": 8,
     "v5dev": 8,
 }
+# note (XXXXRT666): GPUs of 8 GB and less run a quarter of these batches. The graphs and activations of full ones do not fit beside the decoder, and for a few requests they are no faster.
+SMALL_GPU_MEMORY = 10 << 30
+SMALL_GPU_BATCH_DIVISOR = 4
 SOVITS_VERSIONS: tuple[SoVITSVersion, ...] = get_args(SoVITSVersion)
 # note (XXXXRT666): V5 replaces the VITS flow and generator with flow-matching mels and a 48 kHz vocoder
 VITS_DECODER_VERSIONS: tuple[SoVITSVersion, ...] = ("v2", "v2Pro", "v2ProPlus")

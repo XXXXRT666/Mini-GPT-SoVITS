@@ -11,8 +11,8 @@ import torch
 PADDING_SLOT = 0
 # note (XXXXRT666): 6 GiB of FP16 cache, as in sglang-omni. A split sentence reserves about 1,000 slots, so 128 of them still fit.
 MAX_SLOTS = 131_072
-# note (XXXXRT666): the CUDA graphs, the vocoder and its batches allocate after the pool, up to 6 GiB for V5dev.
-SPARE_MEMORY_FRACTION = 0.4
+# note (XXXXRT666): the CUDA graphs, the vocoder and its batches allocate after the pool, up to 6 GiB for V5dev, and 3.5 GiB with the small batches of a 6 GB GPU.
+SPARE_MEMORY_FRACTION = 0.6
 MAX_SPARE_MEMORY = 8 << 30
 
 

@@ -2,7 +2,7 @@
 import pytest
 import torch
 
-from mini_gpt_sovits.t2s.kv_pool import MAX_SLOTS, PADDING_SLOT, KVPool, pool_slot_count
+from mini_gpt_sovits.t2s.kv_pool import MAX_SLOTS, PADDING_SLOT, KVPool, kv_memory_budget, pool_slot_count
 
 
 def make_pool() -> KVPool:
@@ -57,3 +57,9 @@ def test_pool_size_stops_at_the_cap_and_the_memory_budget() -> None:
     assert slots(128, 6.8, requested=200_000) == 200_000
     with pytest.raises(ValueError, match="cannot hold the longest request"):
         slots(32, requested=3083)
+
+
+@pytest.mark.parametrize(("total", "budget"), [(6, 2.4), (8, 3.2), (12, 4.8), (80, 72)])
+def test_memory_left_beside_the_pool(monkeypatch: pytest.MonkeyPatch, total: float, budget: float) -> None:
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (total * (1 << 30), total * (1 << 30)))
+    assert kv_memory_budget(torch.device("cuda")) / (1 << 30) == pytest.approx(budget)
